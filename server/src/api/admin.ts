@@ -204,10 +204,16 @@ export const adminRoutes = new Hono<AppEnv>()
     return c.json({ ok: true });
   })
   .post('/accounts/sync', async (c) => {
+    if (!config.syncEnabled) {
+      return c.json({ error: L('同步已关闭（SYNC_ENABLED=false）', 'Sync is disabled (SYNC_ENABLED=false)') }, 409);
+    }
     const { count } = await syncEngine.syncAll();
     return c.json({ ok: true, count });
   })
   .post('/accounts/:id/sync', (c) => {
+    if (!config.syncEnabled) {
+      return c.json({ error: L('同步已关闭（SYNC_ENABLED=false）', 'Sync is disabled (SYNC_ENABLED=false)') }, 409);
+    }
     syncEngine.syncNow(Number(c.req.param('id')));
     return c.json({ ok: true });
   })

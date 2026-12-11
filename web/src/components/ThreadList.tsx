@@ -78,8 +78,8 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   const targetAccount = useMemo(() => {
     if (accountId) return accountById.get(Number(accountId)) ?? null;
     if (folderId) {
-      const fid = folders.data?.find((f) => String(f.id) === folderId)?.accountId;
-      return fid !== undefined ? (accountById.get(fid) ?? null) : null;
+      const folderAccountId = folders.data?.find((f) => String(f.id) === folderId)?.accountId;
+      return folderAccountId !== undefined ? (accountById.get(folderAccountId) ?? null) : null;
     }
     return null;
   }, [accountId, folderId, accountById, folders.data]);
@@ -442,8 +442,8 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     </Tooltip>
   );
 
-  // 只看未读时即使没有结果也要显示顶栏，否则切不回「全部」；有可同步邮箱时空列表也保留顶栏方便立即同步
-  const toolbar = (items.length > 0 || unread || (!query.isPending && canSync)) && (
+  // 只看未读时即使没有结果也要显示顶栏，否则切不回「全部」
+  const toolbar = (items.length > 0 || unread) && (
     <Flex
       align="center"
       gap={8}
@@ -545,7 +545,13 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
                   t.threads.empty
                 )
               }
-            />
+            >
+              {!unread && canSync && (
+                <Button icon={<SyncOutlined spin={syncing} />} disabled={syncRequesting} onClick={() => void triggerSync()}>
+                  {syncTitle}
+                </Button>
+              )}
+            </Empty>
           </Flex>
         ) : (
           height > 0 && (

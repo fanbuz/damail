@@ -107,7 +107,7 @@ const en: typeof zh = {
   filterAll: 'All',
   filterUnread: 'Unread',
   syncNow: 'Sync now',
-  syncAll: 'Sync all accounts',
+  syncAll: 'Sync all accounts now',
   syncStarted: 'Sync started',
   noWaiting: 'Not waiting on any replies',
   waitingHelp:
