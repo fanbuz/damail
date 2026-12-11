@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { z } from 'zod';
@@ -7,11 +8,12 @@ import type { AssistantUsage } from '../db/schema.js';
 import { intlLocale, L } from '../i18n/index.js';
 import { prompt } from './catalog.js';
 import { ActionError } from './actions.js';
-import { AiError, CATEGORIES, getAssistantAiConfig, openaiClient, openaiErrorMessage, type AssistantOverride } from './ai.js';
+import { AiError, anthropicClient, CATEGORIES, getAssistantAiConfig, openaiClient, openaiErrorMessage, type AssistantOverride } from './ai.js';
 import { acquireAiSlot, noteAiSuccess, noteRateLimited, parseRetryAfter } from './ai-limit.js';
 import { costOf, recordAiRequest, setAnthropicUsage, setOpenAIResponsesUsage, setOpenAIUsage, type AiUsage } from './ai-usage.js';
 
-type AssistantConfig = Awaited<ReturnType<typeof getAssistantAiConfig>>;
+// session：同一个对话的每一轮用同一个值，供按会话路由的网关（如 OpenCode Go）使用
+type AssistantConfig = Awaited<ReturnType<typeof getAssistantAiConfig>> & { session: string };
 import { ANALYTICS_RANGES, getAnalytics, type AnalyticsRange } from './analytics.js';
 import { createDraft, deleteDraft, listDrafts, submitDraft } from './drafts.js';
 import { getMessage, getStats, getThread, listAccountsWithStats, searchMessages, type MessageDetail } from './mail.js';
@@ -288,8 +290,18 @@ function addRound(t: Totals, c: AssistantConfig, usage: AiUsage, started: number
   else t.cost = (t.cost ?? 0) + cost;
 }
 
-export async function runAssistant(auth: AuthContext, history: ChatTurn[], emit: Emit, signal: AbortSignal, override?: AssistantOverride) {
-  const c = await getAssistantAiConfig(override);
+export async function runAssistant(
+  auth: AuthContext,
+  history: ChatTurn[],
+  emit: Emit,
+  signal: AbortSignal,
+  override?: AssistantOverride,
+  opts: { conversationId?: number } = {},
+) {
+  const c: AssistantConfig = {
+    ...(await getAssistantAiConfig(override)),
+    session: `assistant:${opts.conversationId ?? randomUUID()}`,
+  };
   if (!c.enabled) throw new AiError(L('AI 未启用，请先在「模型配置」里配置模型', 'AI is not enabled. Configure a model under Models first'));
   emit({ type: 'model', model: c.model, channelName: c.channelName });
   const system = await systemPrompt();
@@ -326,8 +338,7 @@ async function execTool(auth: AuthContext, id: string, name: string, input: unkn
 }
 
 async function loopAnthropic(c: AssistantConfig, auth: AuthContext, system: string, turns: ChatTurn[], emit: Emit, signal: AbortSignal, totals: Totals) {
-  if (!c.apiKey) throw new AiError(L('未配置 API Key', 'No API key configured'));
-  const client = new Anthropic({ apiKey: c.apiKey, baseURL: c.baseUrl || undefined, timeout: 120_000, maxRetries: 2 });
+  const client = anthropicClient(c, { session: c.session });
   const defs: Anthropic.Tool[] = Object.entries(tools).map(([name, t]) => ({
     name,
     description: t.description,
@@ -442,7 +453,7 @@ type CompatDelta = OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta & {
 };
 
 async function loopOpenAI(c: AssistantConfig, auth: AuthContext, system: string, turns: ChatTurn[], emit: Emit, signal: AbortSignal, totals: Totals) {
-  const client = openaiClient(c);
+  const client = openaiClient(c, { session: c.session });
   const defs: OpenAI.Chat.Completions.ChatCompletionTool[] = Object.entries(tools).map(([name, t]) => ({
     type: 'function',
     function: { name, description: t.description, parameters: z.toJSONSchema(t.schema) as Record<string, unknown> },
@@ -548,7 +559,7 @@ async function loopOpenAI(c: AssistantConfig, auth: AuthContext, system: string,
 }
 
 async function loopOpenAIResponses(c: AssistantConfig, auth: AuthContext, system: string, turns: ChatTurn[], emit: Emit, signal: AbortSignal, totals: Totals) {
-  const client = openaiClient(c);
+  const client = openaiClient(c, { session: c.session });
   const defs: OpenAI.Responses.FunctionTool[] = Object.entries(tools).map(([name, t]) => ({
     type: 'function',
     name,

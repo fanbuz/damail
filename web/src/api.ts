@@ -506,6 +506,7 @@ export type AiChannel = {
   name: string;
   provider: AiProvider;
   baseUrl: string | null;
+  headers: Record<string, string>;
   models: string[];
   modelsSyncedAt: string | null;
   prices: Record<string, ModelPrice>;
