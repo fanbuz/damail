@@ -58,7 +58,7 @@ export class AccountWorker {
     this.client = null;
     if (client) await client.logout().catch(() => client.close());
     await this.draining;
-    await this.loopPromise;
+    await this.loopPromise?.catch(() => {});
   }
 
   private status: StatusReporter;
@@ -125,6 +125,12 @@ export class AccountWorker {
           proxy: await proxyUrlById(account.proxyId),
         });
         this.client = client;
+        // 取凭证、查代理期间可能已被 stop()：那时 this.client 还是空的，stop() 关不到这个连接，这里自己关掉退出，免得 stop() 一直等 close
+        if (this.abort.signal.aborted) {
+          client.close();
+          this.client = null;
+          return;
+        }
         const closed = new Promise<void>((resolve) => client.once('close', () => resolve()));
         client.on('error', (err) => console.warn(`[sync:${this.accountId}] ${describeImapError(err)}`));
         client.on('exists', (ev) => {
