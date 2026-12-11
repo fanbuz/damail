@@ -91,7 +91,7 @@ claude mcp add --transport http damail https://mail.example.com/mcp \
 
 **AI 助手**：**Claude Duet**、**ChatGPT dots**、**Grok Bot**、**Meta Muse** 等主动型助手也是同样的方式，在它们的自定义连接器里用 OAuth 接入。接上之后，它们可以给你做新邮件简报、提醒需要回复的邮件，并起草回复等你审批。各助手的步骤见[接入 AI 助手](https://damail.app/zh/docs/assistants/)。
 
-使用 API Key 时，Agent 只看得到已授权的工具；通过 OAuth 接入时，开放给 OAuth 的工具都会列出以支持按需逐步授权，服务端在每次调用时校验权限。同一封测试邮件，在有无 `send` 权限时的区别如下：
+使用 API Key 时，Agent 只能看到已授权的工具；通过 OAuth 接入时，开放给 OAuth 的工具都会列出以支持按需逐步授权，服务端在每次调用时校验权限。同一封测试邮件，在有无 `send` 权限时的区别如下：
 
 | | 没有 `send` | 有 `send` |
 | --- | --- | --- |
