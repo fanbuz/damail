@@ -108,6 +108,16 @@ location / {
 3. For AI features, add a model under **AI → Models** — see [Models](/docs/ai/models/)
 4. For agents, create a key under **Settings → API keys** — see [MCP](/docs/mcp/)
 
+## Install as an app (PWA)
+
+Open your DaMail instance over HTTPS to install it in a supported browser. Launching the installed DaMail icon opens the app in its own window.
+
+- **Desktop Chrome / Edge**: use the install icon in the address bar or the browser's app installation menu.
+- **Android Chrome**: choose **Add to Home screen** or **Install app** from the browser menu.
+- **iPhone / iPad Safari**: open the Share menu and choose **Add to Home Screen**. Keep **Open as Web App** enabled if that option appears.
+
+Local development also works over `http://localhost` or `http://127.0.0.1`. Access through a LAN IP address or domain requires HTTPS. The installed app still needs a network connection; offline mail, background sync and system push notifications are not supported.
+
 ## Backups
 
 Back up the PostgreSQL volume (`db-data`), the DaMail data volume (`app-data`, raw messages and attachments) and your `.env`.
