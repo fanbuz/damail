@@ -14,10 +14,14 @@ export type AttachmentMeta = {
 export type LatestRelease = { tag: string; name: string; url: string; publishedAt: string | null; body: string };
 export type UpdateStatus = { enabled: boolean; repo: string; latest: LatestRelease | null; checkedAt: string | null; error: string | null };
 
+export type SendAlias = { email: string; name?: string };
+
 export type AccountSummary = {
   id: number;
   name: string;
   email: string;
+  displayName?: string | null;
+  aliases?: SendAlias[];
   provider: string;
   color: string | null;
   enabled: boolean;
@@ -33,6 +37,8 @@ export type Account = {
   name: string;
   email: string;
   displayName: string | null;
+  /** 已授权的发件别名列表 */
+  aliases: SendAlias[];
   /** 写信时附在正文后的签名 */
   signatureHtml: string | null;
   provider: string;
@@ -399,6 +405,7 @@ export type DraftAttachment = { path: string; filename: string; contentType: str
 export type Draft = {
   id: number;
   accountId: number;
+  fromAddress: string | null;
   mode: ComposeMode;
   sourceMessageId: number | null;
   threadId: string | null;
@@ -431,6 +438,7 @@ export type DraftSummary = Pick<
   Draft,
   | 'id'
   | 'accountId'
+  | 'fromAddress'
   | 'mode'
   | 'sourceMessageId'
   | 'threadId'

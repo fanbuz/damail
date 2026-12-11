@@ -114,6 +114,7 @@ function draftForAgent(d: Draft, withText = false) {
     id: d.id,
     status: d.status,
     accountId: d.accountId,
+    ...(d.fromAddress ? { fromAddress: d.fromAddress } : {}),
     mode: d.mode,
     sourceMessageId: d.sourceMessageId,
     to: d.to,
@@ -262,6 +263,7 @@ export function createMcpServer(auth: AuthContext) {
           id: a.id,
           name: a.name,
           email: a.email,
+          ...(a.aliases.length ? { aliases: a.aliases } : {}),
           provider: a.provider,
           status: a.status,
           lastError: a.lastError,
@@ -598,6 +600,15 @@ function registerDraftTools(server: McpServer, auth: AuthContext, visible: strin
         mode: z.enum(['new', 'reply', 'replyAll', 'forward']).default('new'),
         source_message_id: z.number().int().optional().describe(L('回复 / 转发的原邮件 ID', 'ID of the email being replied to / forwarded')),
         account_id: z.number().int().optional().describe(L('发件账户；回复时默认用收到原邮件的账户', 'Sending account; replies default to the account that received the original')),
+        from_address: z
+          .string()
+          .optional()
+          .describe(
+            L(
+              '发件地址，必须为发件账户的主邮箱或 list_accounts 中已配置的发件别名；不填时默认使用主邮箱（回复时自动匹配原邮件对应的别名）',
+              "Sender address; must be the account's primary email or a configured alias from list_accounts. Defaults to primary (replies auto-match the addressed alias)",
+            ),
+          ),
         to: addresses(),
         cc: addresses(),
         bcc: addresses(),
@@ -617,6 +628,7 @@ function registerDraftTools(server: McpServer, auth: AuthContext, visible: strin
               mode: a.mode,
               sourceMessageId: a.source_message_id,
               accountId: a.account_id,
+              fromAddress: a.from_address,
               to: a.to,
               cc: a.cc,
               bcc: a.bcc,
@@ -639,6 +651,16 @@ function registerDraftTools(server: McpServer, auth: AuthContext, visible: strin
       description: L('修改草稿的收件人、主题或正文。只传需要修改的字段；收件人列表会整体替换。', 'Edit a draft\'s recipients, subject or body. Only pass fields to change; recipient lists are replaced as a whole.'),
       inputSchema: {
         id: z.number().int(),
+        from_address: z
+          .string()
+          .nullable()
+          .optional()
+          .describe(
+            L(
+              '发件地址，必须为发件账户的主邮箱或 list_accounts 中已配置的发件别名；传 null 恢复为主邮箱',
+              "Sender address; must be the account's primary email or a configured alias from list_accounts. Pass null to reset to primary",
+            ),
+          ),
         to: addresses(),
         cc: addresses(),
         bcc: addresses(),
@@ -653,6 +675,7 @@ function registerDraftTools(server: McpServer, auth: AuthContext, visible: strin
       attempt(async () =>
         draftForAgent(
           await updateDraft(auth, a.id, {
+            fromAddress: a.from_address,
             to: a.to,
             cc: a.cc,
             bcc: a.bcc,

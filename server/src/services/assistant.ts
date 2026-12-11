@@ -94,6 +94,7 @@ const tools = {
       mode: z.enum(['new', 'reply', 'replyAll', 'forward']),
       source_message_id: z.number().int().optional().describe('回复 / 转发的原邮件 ID'),
       account_id: z.number().int().optional().describe('发件账户 ID；回复时默认用收到原邮件的账户，新邮件必填'),
+      from_address: z.string().optional().describe('发件地址（可选），必须为该账户主邮箱或 list_accounts 中已配置的发件别名'),
       to: z.array(z.string()).optional().describe('收件人，如 ["张三 <a@b.com>"]；回复时可不填'),
       cc: z.array(z.string()).optional(),
       subject: z.string().optional().describe('新邮件必填；回复 / 转发可不填'),
@@ -206,7 +207,14 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
       const list = await listAccountsWithStats(scope);
       return {
         summary: L(`${list.length} 个邮箱`, `${list.length} mailboxes`),
-        data: list.map((a) => ({ id: a.id, name: a.name, email: a.email, status: a.status, inboxUnread: a.inboxUnread })),
+        data: list.map((a) => ({
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          ...(a.aliases.length ? { aliases: a.aliases } : {}),
+          status: a.status,
+          inboxUnread: a.inboxUnread,
+        })),
       };
     }
     case 'get_stats':
@@ -234,7 +242,7 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
       const a = tools.draft_email.schema.parse(input);
       const d = await createDraft(
         auth,
-        { mode: a.mode, sourceMessageId: a.source_message_id, accountId: a.account_id, to: a.to, cc: a.cc, subject: a.subject, body: a.body },
+        { mode: a.mode, sourceMessageId: a.source_message_id, accountId: a.account_id, fromAddress: a.from_address, to: a.to, cc: a.cc, subject: a.subject, body: a.body },
         'assistant',
       );
       let submitted;
@@ -258,9 +266,12 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
 
 async function systemPrompt() {
   const now = new Date();
-  const accounts = await db.query.accounts.findMany({ columns: { id: true, name: true, email: true } });
+  const accounts = await db.query.accounts.findMany({ columns: { id: true, name: true, email: true, aliases: true } });
   return prompt('assistant', {
-    accounts: accounts.map((a) => `- id=${a.id} ${a.name} <${a.email}>`).join('\n') || L('（还没有接入邮箱）', '(no mailboxes connected yet)'),
+    accounts:
+      accounts
+        .map((a) => `- id=${a.id} ${a.name} <${a.email}>${a.aliases.length ? ` (${a.aliases.map((x) => x.email).join(', ')})` : ''}`)
+        .join('\n') || L('（还没有接入邮箱）', '(no mailboxes connected yet)'),
     today: new Intl.DateTimeFormat('sv-SE', { timeZone: TZ }).format(now),
     time: new Intl.DateTimeFormat(intlLocale(), { timeZone: TZ, weekday: 'long', hour: '2-digit', minute: '2-digit' }).format(now),
     tz: TZ,
