@@ -89,6 +89,8 @@ export type ThreadSummary = {
   unread: boolean;
   flagged: boolean;
   hasAttachments: boolean;
+  hasNeedsReply?: boolean;
+  hasReplyDismissed?: boolean;
   accountIds: number[];
   insight: InsightBrief | null;
   /** 最新一封的安全检测结果；safe 和还没检测过的不带 */
@@ -158,12 +160,13 @@ export type WaitingInfo = {
 };
 
 export type Priority = 'high' | 'normal' | 'low';
-export type InsightBrief = { category: string; priority: Priority; needsReply: boolean; hasCode: boolean };
+export type InsightBrief = { category: string; priority: Priority; needsReply: boolean; replyDismissed?: boolean; hasCode: boolean };
 export type Insight = {
   category: string;
   priority: Priority;
   summary: string;
   needsReply: boolean;
+  replyDismissed?: boolean;
   extracted: {
     codes: string[];
     amounts: { value: number; currency: string; label?: string }[];
@@ -598,7 +601,19 @@ export type AiStats = {
   byChannel: Array<AiUsageAgg & { key: string | null; name: string | null }>;
 };
 
-export type BatchAction = 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'trash' | 'inbox' | 'junk' | 'move' | 'delete';
+export type BatchAction =
+  | 'read'
+  | 'unread'
+  | 'star'
+  | 'unstar'
+  | 'archive'
+  | 'trash'
+  | 'inbox'
+  | 'junk'
+  | 'move'
+  | 'delete'
+  | 'dismiss_needs_reply'
+  | 'restore_needs_reply';
 
 export class ApiError extends Error {
   constructor(
@@ -631,18 +646,28 @@ export function attachmentUrl(messageId: number, index: number, inline = false) 
   return `/api/v1/messages/${messageId}/attachments/${index}${inline ? '?inline=1' : ''}`;
 }
 
-export type ThreadBatchAction = 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'inbox' | 'trash' | 'delete';
+export type ThreadBatchAction =
+  | 'read'
+  | 'unread'
+  | 'star'
+  | 'unstar'
+  | 'archive'
+  | 'inbox'
+  | 'trash'
+  | 'delete'
+  | 'dismiss_needs_reply'
+  | 'restore_needs_reply';
 
 /** 按会话批量操作，服务端决定每个会话里具体处理哪些邮件 */
 export function threadBatchAction(threadIds: string[], action: ThreadBatchAction) {
-  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string }>('/api/v1/threads/batch', {
+  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string; ids?: number[] }>('/api/v1/threads/batch', {
     method: 'POST',
     body: { threadIds, action },
   });
 }
 
 export function batchAction(ids: number[], action: BatchAction, folderId?: number) {
-  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string }>('/api/v1/messages/batch', {
+  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string; ids?: number[] }>('/api/v1/messages/batch', {
     method: 'POST',
     body: { ids, action, folderId },
   });

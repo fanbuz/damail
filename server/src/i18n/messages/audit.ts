@@ -15,6 +15,8 @@ const zhActions: Record<string, string> = {
   'messages.junk': '标为垃圾邮件',
   'messages.move': '移动邮件',
   'messages.delete': '彻底删除邮件',
+  'messages.dismiss_needs_reply': '标记无需回复',
+  'messages.restore_needs_reply': '恢复需要回复',
   'message.unsubscribe': '退订',
   // 草稿与发信
   'draft.create': '创建草稿',
@@ -152,6 +154,8 @@ const enActions: Record<string, string> = {
   'messages.junk': 'Mark as junk',
   'messages.move': 'Move mail',
   'messages.delete': 'Permanently delete mail',
+  'messages.dismiss_needs_reply': 'Mark as no reply needed',
+  'messages.restore_needs_reply': 'Restore needs-reply',
   'message.unsubscribe': 'Unsubscribe',
   'draft.create': 'Create draft',
   'draft.delete': 'Delete draft',

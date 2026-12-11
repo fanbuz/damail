@@ -62,7 +62,7 @@ function messageNotice(m: Message, insight: MessageInsight | null, event: EventN
             categoryLabel: categoryLabel(insight.category),
             priority: insight.priority,
             summary: insight.summary,
-            needsReply: insight.needsReply,
+            needsReply: insight.needsReply && !insight.replyDismissedAt,
             extracted: insight.extracted,
           }
         : {}),
@@ -70,11 +70,26 @@ function messageNotice(m: Message, insight: MessageInsight | null, event: EventN
   };
 }
 
-export async function saveInsight(messageId: number, insight: Omit<MessageInsight, 'messageId' | 'createdAt'>) {
+export async function saveInsight(
+  messageId: number,
+  insight: Omit<MessageInsight, 'messageId' | 'createdAt' | 'replyDismissedAt'>,
+  opts?: { initialReplyDismissedAt?: Date | null },
+) {
+  // 只更新 AI 分析产生的字段；replyDismissedAt 是用户显式操作，重新分析（onConflictDoUpdate）绝不覆盖。
+  // 只有从同邮件副本首次复用分析结果时，才在初次插入时继承源副本的 replyDismissedAt。
+  const fields = {
+    category: insight.category,
+    priority: insight.priority,
+    summary: insight.summary,
+    needsReply: insight.needsReply,
+    extracted: insight.extracted,
+    phishing: insight.phishing,
+    model: insight.model,
+  };
   const [row] = await db
     .insert(messageInsights)
-    .values({ messageId, ...insight })
-    .onConflictDoUpdate({ target: messageInsights.messageId, set: { ...insight, createdAt: new Date() } })
+    .values({ messageId, ...fields, ...(opts?.initialReplyDismissedAt ? { replyDismissedAt: opts.initialReplyDismissedAt } : {}) })
+    .onConflictDoUpdate({ target: messageInsights.messageId, set: { ...fields, createdAt: new Date() } })
     .returning();
   return row!;
 }
@@ -108,8 +123,8 @@ async function copiedInsight(copies: number[]) {
     .select({ labelId: messageLabels.labelId })
     .from(messageLabels)
     .where(and(eq(messageLabels.messageId, src.messageId), eq(messageLabels.source, 'ai'), eq(messageLabels.removed, false)));
-  const { messageId, createdAt: _, phishing: __, ...insight } = src;
-  return { from: messageId, insight: { ...insight, phishing: null }, labelIds: labels.map((l) => l.labelId) };
+  const { messageId, createdAt: _, phishing: __, replyDismissedAt, ...insight } = src;
+  return { from: messageId, insight: { ...insight, phishing: null }, replyDismissedAt, labelIds: labels.map((l) => l.labelId) };
 }
 
 /** 已经为某个副本推送过的渠道：一个渠道对同一封邮件只推送一次 */
@@ -258,7 +273,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
   // 其他邮箱里的副本已经分析过，直接复用，不再调用 AI（重新分析除外）
   const copied = !insight && !payload.reanalyze && aiApplies ? await copiedInsight(copies) : null;
   if (copied) {
-    insight = await saveInsight(m.id, copied.insight);
+    insight = await saveInsight(m.id, copied.insight, { initialReplyDismissedAt: copied.replyDismissedAt });
     await applyAiLabels(m.id, copied.labelIds);
     result.category = insight.category;
     result.copiedFrom = copied.from;
@@ -277,9 +292,9 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
       result.category = insight.category;
       if (out.labelIds.length) result.labels = out.labelIds;
       bus.publish({ type: 'messages.updated', accountId: m.accountId, folderId: m.folderId });
-      // 重新分析时，已有分析结果的副本一起更新（保留各自独立的 phishing 判断），免得各邮箱看到的不一样
+      // 重新分析时，已有分析结果的副本一起更新（保留各自独立的 phishing 判断和 replyDismissedAt 状态），免得各邮箱看到的不一样
       if (payload.reanalyze && copies.length) {
-        const { messageId: _, createdAt: __, phishing: ___, ...fresh } = insight;
+        const { messageId: _, createdAt: __, phishing: ___, replyDismissedAt: ____, ...fresh } = insight;
         const synced = await db
           .select({ id: messages.id, accountId: messages.accountId, folderId: messages.folderId, phishing: messageInsights.phishing })
           .from(messages)

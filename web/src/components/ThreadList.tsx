@@ -221,6 +221,7 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
         qc.invalidateQueries({ queryKey: ['thread'] }),
         qc.invalidateQueries({ queryKey: ['stats'] }),
         qc.invalidateQueries({ queryKey: ['folders'] }),
+        ...(action === 'dismiss_needs_reply' || action === 'restore_needs_reply' ? [qc.invalidateQueries({ queryKey: ['analytics'] })] : []),
       ]);
       const n = res.updated ?? res.moved ?? res.deleted ?? 0;
       message.success(t.threads.batchResult(t.threads.batchDone[action], res.destination, n));
