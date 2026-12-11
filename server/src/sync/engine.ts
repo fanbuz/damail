@@ -74,6 +74,13 @@ class SyncEngine {
     else this.startAccount(accountId);
   }
 
+  /** 触发所有已启用邮箱立即同步，返回触发的邮箱数 */
+  async syncAll() {
+    const list = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.enabled, true));
+    for (const { id } of list) this.syncNow(id);
+    return { count: list.length };
+  }
+
   async stopAll() {
     await Promise.all([...this.workers.keys()].map((id) => this.stopAccount(id)));
   }

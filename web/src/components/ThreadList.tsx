@@ -9,13 +9,14 @@ import {
   PaperClipOutlined,
   StarFilled,
   StarOutlined,
+  SyncOutlined,
 } from '@ant-design/icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Checkbox, Empty, Flex, Listy, Segmented, Spin, Tooltip, Typography, theme, type ListyRef } from 'antd';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, threadBatchAction, withCopies, type ThreadBatchAction, type ThreadSummary } from '../api';
 import { t } from '../i18n';
-import { useAccounts } from '../hooks/data';
+import { useAccounts, useFolders } from '../hooks/data';
 import { colorFor, shortDate } from '../lib/format';
 import { WaitingLine } from './FollowUp';
 import { InsightTags } from './Insight';
@@ -67,9 +68,45 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
   const { message, modal } = App.useApp();
   const qc = useQueryClient();
   const accounts = useAccounts();
+  const folders = useFolders();
   const [boxRef, height] = useElementHeight<HTMLDivElement>();
   const multiAccount = (accounts.data?.length ?? 0) > 1;
   const accountById = useMemo(() => new Map((accounts.data ?? []).map((a) => [a.id, a])), [accounts.data]);
+
+  // 同步目标：单个邮箱或文件夹视图只同步该邮箱；全部邮箱视图同步所有已启用邮箱
+  const scopedToSingle = Boolean(accountId || folderId);
+  const targetAccount = useMemo(() => {
+    if (accountId) return accountById.get(Number(accountId)) ?? null;
+    if (folderId) {
+      const fid = folders.data?.find((f) => String(f.id) === folderId)?.accountId;
+      return fid !== undefined ? (accountById.get(fid) ?? null) : null;
+    }
+    return null;
+  }, [accountId, folderId, accountById, folders.data]);
+  const enabledAccounts = useMemo(() => (accounts.data ?? []).filter((a) => a.enabled), [accounts.data]);
+  const targetAccounts = scopedToSingle ? (targetAccount?.enabled ? [targetAccount] : []) : enabledAccounts;
+  const canSync = targetAccounts.length > 0;
+  const [syncRequesting, setSyncRequesting] = useState(false);
+  const syncing = syncRequesting || targetAccounts.some((a) => a.status === 'syncing');
+  const syncTitle = !scopedToSingle && enabledAccounts.length > 1 ? t.threads.syncAll : t.threads.syncNow;
+
+  const triggerSync = async () => {
+    if (!canSync || syncRequesting) return;
+    setSyncRequesting(true);
+    try {
+      if (scopedToSingle && targetAccount) {
+        await api(`/api/admin/accounts/${targetAccount.id}/sync`, { method: 'POST' });
+      } else {
+        await api('/api/admin/accounts/sync', { method: 'POST' });
+      }
+      message.success(t.threads.syncStarted);
+      void qc.invalidateQueries({ queryKey: ['accounts'] });
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setSyncRequesting(false);
+    }
+  };
 
   const filterable = canFilterUnread(view, accountId, folderId, q) && Boolean(onUnreadOnly);
   const unread = filterable && Boolean(unreadOnly);
@@ -405,8 +442,8 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
     </Tooltip>
   );
 
-  // 只看未读时即使没有结果也要显示顶栏，否则切不回「全部」
-  const toolbar = (items.length > 0 || unread) && (
+  // 只看未读时即使没有结果也要显示顶栏，否则切不回「全部」；有可同步邮箱时空列表也保留顶栏方便立即同步
+  const toolbar = (items.length > 0 || unread || (!query.isPending && canSync)) && (
     <Flex
       align="center"
       gap={8}
@@ -460,6 +497,17 @@ export function ThreadList({ view, accountId, folderId, inTrash, inJunk, q, sele
               style={{ flex: 'none' }}
             />
           )}
+          <Tooltip title={syncTitle}>
+            <Button
+              type="text"
+              size="small"
+              icon={<SyncOutlined spin={syncing} />}
+              aria-label={syncTitle}
+              disabled={!canSync || syncRequesting}
+              onClick={() => void triggerSync()}
+              style={{ flex: 'none' }}
+            />
+          </Tooltip>
         </>
       )}
     </Flex>

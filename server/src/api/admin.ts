@@ -203,6 +203,10 @@ export const adminRoutes = new Hono<AppEnv>()
     await removeAccountRaw(id).catch((err) => console.warn(`[raw] 删除邮箱 ${id} 的原始邮件失败`, err));
     return c.json({ ok: true });
   })
+  .post('/accounts/sync', async (c) => {
+    const { count } = await syncEngine.syncAll();
+    return c.json({ ok: true, count });
+  })
   .post('/accounts/:id/sync', (c) => {
     syncEngine.syncNow(Number(c.req.param('id')));
     return c.json({ ok: true });
