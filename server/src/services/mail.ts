@@ -585,6 +585,8 @@ export async function listAccountsWithStats(scope: Scope) {
       id: accounts.id,
       name: accounts.name,
       email: accounts.email,
+      displayName: accounts.displayName,
+      aliases: accounts.aliases,
       provider: accounts.provider,
       color: accounts.color,
       enabled: accounts.enabled,

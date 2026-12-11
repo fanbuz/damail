@@ -3948,6 +3948,18 @@ a.app-logo:focus-visible {
 .compose-subject.ant-input {
   font-weight: 500;
 }
+.compose-from-option {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.compose-from-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  margin-inline-end: 8px;
+}
 .compose-from-email {
   margin-inline-start: 6px;
   color: var(--ant-color-text-tertiary);

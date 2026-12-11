@@ -20,7 +20,7 @@ import { bus } from '../lib/events.js';
 import { moveMessages, setFlags } from './actions.js';
 import { classifyMessage, getAiConfig, categoryLabel } from './ai.js';
 import { isIgnoredSender, isIgnoredSql } from './contacts.js';
-import { createDraft, submitDraft, updateDraft } from './drafts.js';
+import { createDraft, ownAddresses, submitDraft, updateDraft } from './drafts.js';
 import { DeferredError, enqueue, registerJob, RetryableError } from './jobs.js';
 import { appUrl, notifyChannel, type EventName, type Notice } from './notify.js';
 import { listRules, ruleMatches } from './rules.js';
@@ -155,6 +155,14 @@ async function serialized<T>(key: string | null, fn: () => Promise<T>): Promise<
   }
 }
 
+/** 判断发件地址是否属于任一已接入账户（主邮箱或发件别名），用于防止 ai_reply 循环起草 */
+export async function isOwnSender(address: string | null | undefined): Promise<boolean> {
+  const lower = address?.trim().toLowerCase();
+  if (!lower) return false;
+  const rows = await db.select({ email: accounts.email, aliases: accounts.aliases }).from(accounts);
+  return rows.some((acc) => ownAddresses(acc).includes(lower));
+}
+
 /** 规则动作：先执行不改变位置的动作，最后再移动，避免邮件被移走后后续动作找不到它 */
 async function runActions(
   rule: Rule,
@@ -186,9 +194,8 @@ async function runActions(
           }
           break;
         case 'ai_reply': {
-          // AI 起草的回复只进入待审批，绝不自动发出；自己账户之间的来信不起草，避免互相回复形成循环
-          const own = await db.query.accounts.findFirst({ where: sql`lower(${accounts.email}) = lower(${m.fromAddress ?? ''})` });
-          if (own) {
+          // AI 起草的回复只进入待审批，绝不自动发出；自己账户（含发件别名）的来信不起草，避免互相回复形成循环
+          if (await isOwnSender(m.fromAddress)) {
             done.push('ai_reply:跳过(来自自己的账户)');
             continue;
           }
