@@ -384,6 +384,8 @@ export const messageInsights = pgTable(
     priority: text().notNull(),
     summary: text().notNull(),
     needsReply: boolean().notNull().default(false),
+    // 用户手动标记为「无需回复」的时间；与 AI 判断的 needsReply 分开存，重新分析不会覆盖它
+    replyDismissedAt: timestamp({ withTimezone: true }),
     extracted: jsonb().$type<Extracted>().notNull(),
     // 安全检测选了 AI 或规则 + AI 时，AI 在同一次分析里给出的钓鱼判断；只用规则时为 null
     phishing: jsonb().$type<AiPhishing>(),

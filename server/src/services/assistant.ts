@@ -157,6 +157,7 @@ function emailForModel(m: MessageDetail) {
             priority: m.insight.priority,
             summary: m.insight.summary,
             needsReply: m.insight.needsReply,
+            ...(m.insight.replyDismissed ? { replyDismissed: true } : {}),
             extracted: m.insight.extracted,
           },
         }
