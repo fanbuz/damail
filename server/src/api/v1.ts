@@ -439,6 +439,8 @@ export const v1Routes = new Hono<AppEnv>()
           if (stream.aborted) break;
         }
         if (!queue.length) {
+          // 即使没有邮件摘要，也在心跳时断开已退出或过期的网页会话。
+          if (c.var.auth.kind === 'session' && (await readSession(c)) !== c.var.auth.userId) break;
           await stream.writeSSE({ event: 'ping', data: '{}' });
           continue;
         }

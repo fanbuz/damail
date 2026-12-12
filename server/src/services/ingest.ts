@@ -250,6 +250,6 @@ export async function ingestMessage(input: IncomingMessage) {
       })
       // xmax = 0 说明这一行是新插入的，而不是冲突后更新的
       .returning({ id: messages.id, inserted: sql<boolean>`(xmax = 0)` });
-    return { ...row!, date, threadId, sender: values.fromName?.trim() || values.fromAddress || '', subject: values.subject };
+    return { ...row!, date, seen: values.seen, threadId, sender: values.fromName?.trim() || values.fromAddress || '', subject: values.subject };
   });
 }

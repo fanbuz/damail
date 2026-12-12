@@ -7,7 +7,7 @@ import { accountCredentials, isReauthRequired } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
 import { ingestMessage } from '../services/ingest.js';
-import { onNewMessage } from '../services/pipeline.js';
+import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
 import { createImapClient, describeImapError } from './imap.js';
 import { arrivalPolicy, type SyncPhase, isDefaultSynced, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
@@ -256,7 +256,7 @@ export class AccountWorker {
           name: f.name,
           delimiter: f.delimiter,
           specialUse: f.specialUse ?? null,
-          syncEnabled: isDefaultSynced(f.path, f.specialUse),
+          syncEnabled: isDefaultSynced('imap', f.path, f.specialUse),
         })
         .onConflictDoUpdate({
           target: [folders.accountId, folders.path],
@@ -291,10 +291,14 @@ export class AccountWorker {
 
       let maxUid = lastUid;
       if (mb.exists > 0) {
+        // 搜索前记下边界，避免下载期间新到的邮件被跳过。
+        const uidNext = mb.uidNext;
         let uids: number[] = [];
         if (lastUid === 0) {
           const query = this.syncDays === 0 ? { all: true } : { since: new Date(Date.now() - this.syncDays * 86400_000) };
-          uids = ((await client.search(query, { uid: true })) as number[] | false) || [];
+          const result = await client.search(query, { uid: true });
+          if (!result) throw new Error(L('首次同步搜索失败', 'Initial sync search failed'));
+          uids = result;
         } else {
           // 不能用 mb.uidNext 判断：邮箱保持选中时它不会随 EXISTS 更新
           uids = ((await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })) as number[] | false) || [];
@@ -303,7 +307,11 @@ export class AccountWorker {
         const started = Date.now();
         const done = await this.downloadNew(client, folder, uids, phase);
         // 中途被停止时不推进 lastUid，下次从头补齐（已入库的会跳过）
-        if (done) for (const u of uids) if (u > maxUid) maxUid = u;
+        if (done) {
+          for (const u of uids) if (u > maxUid) maxUid = u;
+          // 即使所有邮件都早于同步窗口，下次也应从本轮回溯的边界开始增量同步。
+          if (lastUid === 0 && uidNext) maxUid = Math.max(maxUid, uidNext - 1);
+        }
         if (uids.length) {
           const secs = ((Date.now() - started) / 1000).toFixed(1);
           console.log(`[sync:${this.accountId}] ${folder.path}: ${uids.length} 封待同步，${done ? '完成' : '已中断'}，用时 ${secs}s`);
@@ -340,7 +348,7 @@ export class AccountWorker {
   /** 新邮件从新到旧分批下载，首次回溯时最新邮件最先可见；已入库的 UID 会跳过，中断后可续传 */
   private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], phase: SyncPhase): Promise<boolean> {
     if (!uids.length) return true;
-    const { notify, automate } = arrivalPolicy(folder, phase);
+    const { notify, automate } = arrivalPolicy('imap', folder, phase);
     const sorted = [...uids].sort((a, b) => b - a);
     for (let i = 0; i < sorted.length; i += BATCH) {
       if (this.abort.signal.aborted) return false;
@@ -392,10 +400,10 @@ export class AccountWorker {
           console.warn(`[sync:${this.accountId}] ${folder.path} uid=${msg.uid} 邮件数据无法入库，已跳过：`, (err as Error).message);
           continue;
         }
-        if (notify && row.inserted) incoming.push(row);
+        if (notify && row.inserted && !row.seen && isRecentMessage(row.date)) incoming.push(row);
         if (automate && row.inserted) await onNewMessage(row.id, row.date);
       }
-      bus.publish(newMessagesEvent(folder, fetched.length, incoming));
+      bus.publish(newMessagesEvent('imap', folder, fetched.length, incoming));
     }
     return true;
   }

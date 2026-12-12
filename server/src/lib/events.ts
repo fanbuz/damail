@@ -11,11 +11,22 @@ type NewMessages = {
   inbox?: { count: number; messages: Preview[] };
 };
 
+export type MailProtocol = 'imap' | 'graph';
+
+/** Graph 通过 well-known 文件夹 ID 标记收件箱，自建文件夹也可能叫 Inbox。 */
+export function isInbox(protocol: MailProtocol, folder: Pick<Folder, 'path' | 'specialUse'>) {
+  return folder.specialUse === '\\Inbox' || (protocol === 'imap' && !folder.specialUse && folder.path.toUpperCase() === 'INBOX');
+}
+
 /** 保留同步批次的原始计数。只有增量入库的收件箱邮件附带摘要，回溯和标记更新只刷新列表。 */
-export function newMessagesEvent(folder: Pick<Folder, 'accountId' | 'id' | 'specialUse' | 'path'>, count: number, incoming: Preview[]): NewMessages {
+export function newMessagesEvent(
+  protocol: MailProtocol,
+  folder: Pick<Folder, 'accountId' | 'id' | 'specialUse' | 'path'>,
+  count: number,
+  incoming: Preview[],
+): NewMessages {
   const event: NewMessages = { type: 'messages.new', accountId: folder.accountId, folderId: folder.id, count };
-  const inbox = folder.specialUse ? folder.specialUse === '\\Inbox' : folder.path.toUpperCase() === 'INBOX';
-  if (inbox && incoming.length) {
+  if (incoming.length && isInbox(protocol, folder)) {
     event.inbox = {
       count: incoming.length,
       messages: incoming.slice(0, 3).map(({ id, threadId, sender, subject }) => ({
