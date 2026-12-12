@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
-import { api, type AccountSummary, type Category, type DraftSummary, type Folder, type Label, type PromptItem, type ProxyItem } from '../api';
+import { api, type AccountSummary, type Category, type DraftSummary, type Folder, type Label, type PromptItem, type ProxySummary } from '../api';
 import { setCategoryCatalog } from '../components/Insight';
 
 export function useAccounts() {
@@ -59,7 +59,7 @@ export function usePrompts() {
 }
 
 export function useProxies() {
-  return useQuery({ queryKey: ['proxies'], queryFn: () => api<ProxyItem[]>('/api/admin/proxies') });
+  return useQuery({ queryKey: ['proxies'], queryFn: () => api<ProxySummary[]>('/api/admin/proxies') });
 }
 
 /** 邮箱、OAuth 应用选代理用的下拉选项 */

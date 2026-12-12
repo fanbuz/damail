@@ -59,7 +59,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Dropdown, Flex, Layout, Menu, Tooltip, theme, type MenuProps } from 'antd';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { api, type AccountSummary, type CurrentUser, type Folder } from '../api';
+import { api, type AccountSummary, type AuthStatus, type Folder } from '../api';
 import { t } from '../i18n';
 import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiveEvents, usePendingDrafts, useStats } from '../hooks/data';
 import { useNewRelease } from '../hooks/updates';
@@ -220,21 +220,21 @@ const STATUS_TOKEN: Record<Exclude<AccountSummary['status'], 'idle'>, 'colorPrim
   disabled: 'colorTextQuaternary',
 };
 
-export function AppLayout({ username }: { username: string }) {
+export function AppLayout({ username, isAdmin }: { username: string; isAdmin: boolean }) {
   return (
     <ComposeProvider>
-      <Shell username={username} />
+      <Shell username={username} isAdmin={isAdmin} />
     </ComposeProvider>
   );
 }
 
-function Shell({ username }: { username: string }) {
+function Shell({ username, isAdmin }: { username: string; isAdmin: boolean }) {
   useLiveEvents();
   const compose = useCompose();
   const pending = usePendingDrafts();
   const pendingCount = pending.data?.length ?? 0;
   // GitHub 上有更新的正式版本：设置图标、「更新日志」和头像菜单的版本号上挂红点
-  const newRelease = useNewRelease();
+  const newRelease = useNewRelease(isAdmin);
   const newDot = newRelease ? <span className="nav-dot" title={t.about.newVersionBadge} /> : null;
   // 草稿面板里各分类的数量；已发送会越来越多，不显示
   const draftCount = {
@@ -348,7 +348,10 @@ function Shell({ username }: { username: string }) {
   }, [section, location.pathname, location.search]);
   const openSection = (next: Section) => {
     if (collapsed && hasPanel(next)) toggleCollapsed(false);
-    if (next !== section) navigate(lastPath.current[next]);
+    if (next !== section) {
+      const path = lastPath.current[next];
+      navigate(!isAdmin && path === '/ai/models' ? '/ai/analysis' : path);
+    }
   };
 
   const items: Record<PanelSection, MenuProps['items']> = useMemo(() => {
@@ -554,6 +557,9 @@ function Shell({ username }: { username: string }) {
         ...group(t.layout.settings.basic, [
           { key: '/settings/appearance', icon: <BgColorsOutlined />, label: t.layout.settings.appearance },
           { key: '/settings/language', icon: <TranslationOutlined />, label: t.layout.settings.language },
+          ...(isAdmin ? [{ key: '/settings/members', icon: <TeamOutlined />, label: t.members.title },
+            { key: '/settings/sso', icon: <SafetyCertificateOutlined />, label: t.sso.title },
+            { key: '/settings/scim', icon: <TeamOutlined />, label: t.sso.scimTitle }] : []),
         ]),
         ...group(t.layout.settings.mailAccess, [
           { key: '/settings/accounts', icon: <MailOutlined />, label: t.layout.settings.accounts },
@@ -599,6 +605,7 @@ function Shell({ username }: { username: string }) {
     draftCount.outbox,
     draftCount.failed,
     newDot,
+    isAdmin,
   ]);
 
   // 侧栏菜单项左键点击去的地址
@@ -698,18 +705,28 @@ function Shell({ username }: { username: string }) {
 
   const componentSize = useComponentSize();
   const radiusScale = RADIUS[useRadius()].scale;
-  const { message } = AntApp.useApp();
-  useUpdateNotice();
+  const { message, modal } = AntApp.useApp();
+  useUpdateNotice(isAdmin);
   // 先把登录状态改成未登录，界面立即切到登录页；再清掉其余缓存的数据。
   // 不能直接 qc.clear()：登录状态的查询也会被删掉，页面收不到变化，看起来点了没反应
-  const logout = async () => {
+  const logout = async (sso?: boolean) => {
     try {
-      await api('/api/auth/logout', { method: 'POST' });
+      if (sso === undefined) {
+        const result = await api<{ available: boolean }>('/api/auth/sso/logout').catch(() => ({ available: false }));
+        if (result.available) {
+          modal.confirm({ title: t.sso.logoutTitle, content: t.sso.logoutHint,
+            okText: t.sso.globalLogout, cancelText: t.sso.localLogout, closable: true,
+            onOk: () => logout(true), onCancel: () => logout(false) });
+          return;
+        }
+      }
+      const result = await api<{ logoutUrl?: string }>(`/api/auth/logout${sso ? '?sso=1' : ''}`, { method: 'POST' });
+      if (result.logoutUrl) { window.location.assign(result.logoutUrl); return; }
     } catch (e) {
       message.error((e as Error).message);
       return;
     }
-    qc.setQueryData<{ needsSetup: boolean; user: CurrentUser | null }>(['auth'], { needsSetup: false, user: null });
+    qc.setQueryData<AuthStatus>(['auth'], (old) => ({ needsSetup: false, user: null, multiUser: old?.multiUser ?? false }));
     qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
   };
 
@@ -878,7 +895,7 @@ function Shell({ username }: { username: string }) {
           placement="topLeft"
           menu={{
             items: [
-              { type: 'group', label: t.layout.admin(username) },
+              { type: 'group', label: isAdmin ? t.layout.admin(username) : username },
               { key: 'settings', icon: <UserOutlined />, label: t.layout.accountSettings },
               { type: 'divider' },
               { key: 'logout', icon: <LogoutOutlined />, label: t.layout.logout, danger: true },

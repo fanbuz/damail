@@ -20,6 +20,8 @@ import labels from './labels';
 import layout from './layout';
 import mail from './mail';
 import mcpOAuth from './mcpOAuth';
+import members from './members';
+import sso from './sso';
 import oauthApps from './oauthApps';
 import openApi from './openApi';
 import outbox from './outbox';
@@ -58,6 +60,8 @@ const NAMESPACES = {
   layout,
   mail,
   mcpOAuth,
+  members,
+  sso,
   oauthApps,
   openApi,
   outbox,
