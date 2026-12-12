@@ -61,11 +61,15 @@ DaMail uses the authentication methods advertised in discovery for the token end
 | `client_secret_post` | `client_id` and `client_secret` in the form body. |
 | `none` | Public client with an empty secret. Only `client_id` in the form body. |
 
+Leave the secret blank for a new public client. When editing a provider, a blank field keeps the saved secret. To switch to a public client, select **Clear the saved secret and use a public client**. Changing the issuer or client ID requires replacing or explicitly clearing any saved secret.
+
 Only administrators can configure identity endpoints. Requests use DaMail's bounded HTTP client and explicitly permit private networks, so a private identity provider is reachable. HTTPS is required except for local/private IP addresses, single-label service names and `.local` hostnames. HTTPS private DNS names work normally. Requests do not follow redirects. Configure only trusted identity providers because DaMail can reach internal HTTP endpoints.
 
 ## SSO session lifetime
 
 Set **SSO session lifetime** for each provider in **Settings → Single sign-on**. The default is 30 days, and the administration API accepts whole seconds from 300 to 2,592,000. Changes apply to new sign-ins. Existing sessions keep their original expiry.
+
+Changing a local password during an SSO session preserves the original expiry. Mail event and assistant streams close when the session expires. MCP requests using the web session share its expiry. Separately issued API keys and OAuth tokens follow their own validity rules.
 
 When the DaMail session expires, sign in again through the identity provider. An active session there usually allows sign-in without a prompt. For an identity provider without Back-Channel Logout, use a shorter lifetime such as 8–12 hours.
 
@@ -174,11 +178,21 @@ For RP-initiated logout, an SSO session offers an optional platform logout when 
 
 Back-channel logout accepts a signed `logout_token` with the expected issuer and audience, a recent `iat`, a valid `exp`, a unique `jti`, the standard logout event, and `sub` or `sid`. Tokens with a nonce or a reused `jti` are rejected. DaMail signs out the matching sessions from that identity provider. A `sid` scopes the request to one IdP session. Password sessions and sessions from other identity providers continue to work.
 
-## Example identity provider configuration
+## Keycloak example
 
-Register DaMail as an OpenID Connect client, enable Authorization Code with PKCE S256, and enter the exact callback and post-logout URLs. Use the provider's issuer, for example `https://identity.example.com`, and the registered client ID and secret. If you use group-based roles, inspect a test user's claims and configure the exact group values. Supply a complete groups claim for role synchronization.
+Create an OpenID Connect client in the intended realm. Enable the authorization-code flow and client authentication, require PKCE S256, and register the exact callback and post-logout URIs. Copy the realm issuer, client ID and secret to DaMail. Add a groups mapper if group-based roles are needed and configure the client's Backchannel Logout URL. Ensure email verification is actually completed before requiring verified email in DaMail. See the [Keycloak administration guide](https://www.keycloak.org/docs/latest/server_admin/).
 
-For SCIM, enter the base URL and the generated bearer token in your provisioning service. Map the supported user attributes and disable group provisioning. If the directory uses a separate object ID, send it as `externalId`. The OIDC subject extension requires the exact `sub` issued to this client. Obtain it through a trusted integration or pre-bind it in DaMail. Keep JIT off if SCIM owns account creation and the subject mapping is unavailable.
+For example, an issuer can be `https://identity.example.com/realms/company`. Group paths must match the exact values emitted by that realm. If you use a separate SCIM provisioning service or adapter, have it submit the exact `sub` Keycloak issues to this client.
+
+## Microsoft Entra ID example
+
+Register a single-tenant web application, add the DaMail callback URI and create a client secret. Open the tenant-specific v2.0 OpenID Connect metadata document under **Endpoints** in the app registration. Copy its exact `issuer` and the Application (client) ID into DaMail. Avoid the `common` and `organizations` endpoints. Request `openid profile email` and configure the claims your tenant emits. See [Microsoft's OIDC reference](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc).
+
+Inspect an actual ID token before enabling email or group rules. If the tenant does not emit `email_verified`, either supply a trusted verified-email assertion through an identity broker or explicitly turn off the requirement for this provider. Use group object IDs when those are the values returned. Group overage responses are not resolved through Microsoft Graph. Provide a complete groups claim or keep group role synchronization off.
+
+For provisioning, use an enterprise application's SCIM configuration, set Tenant URL to the SCIM base URL (for example, `https://mail.example.com/scim/v2`) and Secret Token to the generated token. Map the supported user attributes and disable group provisioning. See [Microsoft's SCIM setup guide](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups) and [attribute mappings](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/customize-application-attributes).
+
+**Do not map Entra `objectId`/`oid` to the OIDC subject extension unless it is actually the `sub` issued for this client.** Store the directory object ID in `externalId`. Obtain the exact subject through a trusted integration or have an administrator pre-bind it. SCIM alone cannot infer an application's pairwise subject from an email or directory object ID. Without a subject binding, keep JIT off to avoid creating a separate JIT account.
 
 ## Identity provider integration checklist
 

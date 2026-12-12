@@ -213,6 +213,6 @@ docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U damail -d damail \
 ```
 
 - **启动**。查找 `[db] 迁移完成` 和 `[http] DaMail 已启动`。若没有出现，从首条启动错误排查数据库服务、应用配置或迁移。`pg_isready` 应返回 `accepting connections`。
-- **迁移**。将记录数量与应用容器工作目录下的 `dist/drizzle/meta/_journal.json` 核对。截至 `0033_break_glass` 的 journal 有 34 条记录。记录少于预期或迁移表不存在时，确认应用连接的是目标库，查看具体迁移报错，保留 journal 和备份。
+- **迁移**。将记录数量与应用容器工作目录下的 `dist/drizzle/meta/_journal.json` 核对。截至 `0034_sso_session_max_age` 的 journal 有 35 条记录。记录少于预期或迁移表不存在时，确认应用连接的是目标库，查看具体迁移报错，保留 journal 和备份。
 - **同步**。查找 `[sync]` 并检查各状态数量。SQL 返回存储的状态，可能包含已停用用户的邮箱。结合连接报错和对应所有者的邮箱设置排查。启动的工作器数量只计入启用用户的启用邮箱，连接是否成功需另查。
 - **成员救援**。`[db] 成员变更监听中断，正在重连` 表示 PostgreSQL 监听已中断，需检查数据库连通性。重连后 DaMail 会断开存量连接并重扫应同步的邮箱。`[sync] 救援后恢复同步失败` 表示应用未能恢复该成员的邮箱同步。

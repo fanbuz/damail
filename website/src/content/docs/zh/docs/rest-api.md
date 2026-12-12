@@ -97,8 +97,8 @@ description: REST API、收信规则格式和 Webhook
 | DELETE | `/api/admin/users/:id` | 管理员会话 | — | `200 {ok:true}` | `404 not found`，`409 last_admin`、`cannot_modify_self`、`break_glass_protected` |
 | GET | `/api/admin/sso/providers` | 管理员会话 | — | `200 {items: Provider[]}` | — |
 | GET | `/api/admin/sso/providers/:id` | 管理员会话 | — | `200 Provider` | `404 provider_not_found` |
-| POST | `/api/admin/sso/providers` | 管理员会话 | `ProviderInput` | `201 Provider` | `409 already_exists` |
-| PUT | `/api/admin/sso/providers/:id` | 管理员会话 | `ProviderInput`，省略 `clientSecret` 会保留密钥，传 `""` 会清除 | `200 Provider` | `404 provider_not_found`，`409 provider_identity_immutable`、`last_login_method`、`already_exists` |
+| POST | `/api/admin/sso/providers` | 管理员会话 | `ProviderInput` | `201 Provider` | `400 invalid_session_max_age`，`409 already_exists` |
+| PUT | `/api/admin/sso/providers/:id` | 管理员会话 | `ProviderInput`，传 `clientSecret: ""` 清除密钥 | `200 Provider` | `400 invalid_session_max_age`，`400 client_secret_decision_required`，`404 provider_not_found`，`409 provider_identity_immutable`、`last_login_method`、`already_exists` |
 | POST | `/api/admin/sso/providers/:id/test` | 管理员会话 | — | `200 {ok:true, issuer, signingKeys, callbackUrl, backchannelLogoutUrl, rpLogout}` | `404 provider_not_found`，`400 issuer_mismatch`、`invalid_discovery`、`invalid_jwks`，`502 idp_request_failed`、`invalid_idp_response` |
 | DELETE | `/api/admin/sso/providers/:id` | 管理员会话 | — | `200 {ok:true}` | `404 provider_not_found`，`409 last_login_method`、`break_glass_protected` |
 | GET | `/api/admin/sso/policy` | 管理员会话 | — | `200 {disableMemberPassword, scimHardDelete}` | — |
@@ -111,7 +111,9 @@ description: REST API、收信规则格式和 Webhook
 | POST | `/api/admin/sso/tokens` | 管理员会话 | `{name, providerId}` | `201 ScimToken`，附带仅显示一次的 `token` | `404 provider_not_found` |
 | DELETE | `/api/admin/sso/tokens/:id` | 管理员会话 | — | `200 {ok:true}` | `404 token_not_found` |
 
-`ProviderInput` 必填 `slug`、`name`、`issuer`、`clientId`。可选字段为 `type`（`oidc`）、`clientSecret`、`scopes`、`claims`（`username`、`email`、`name`、`groups`）、`allowedEmailDomains`、`jitProvisioning`、`defaultRole`、`adminGroups`、`requireEmailVerified`、`enabled`。PUT 时如需保留原有设置，提交其现有值。行为与默认值见 [OIDC 配置](/zh/docs/sso-scim/)。
+`ProviderInput` 必填 `slug`、`name`、`issuer`、`clientId`。可选字段为 `type`（`oidc`）、`clientSecret`、`scopes`、`claims`（`username`、`email`、`name`、`groups`）、`allowedEmailDomains`、`jitProvisioning`、`defaultRole`、`adminGroups`、`requireEmailVerified`、`sessionMaxAgeSec`、`enabled`。PUT 时省略 `clientSecret` 或 `sessionMaxAgeSec` 会保留原值。更改 Issuer 或 Client ID 时，已有密钥须显式替换或清空。其他设置如需保留，请提交其现有值。行为与默认值见 [OIDC 配置](/zh/docs/sso-scim/)。
+
+`sessionMaxAgeSec` 取 300 至 2,592,000 之间的整数秒数（含两端）。创建时省略或传 `null` 使用默认的 30 天，更新时传 `null` 恢复默认值。仅新登录使用新期限。
 
 `Provider` 包含保存后的配置（密钥除外），以及 `id`、`hasClientSecret`、`callbackUrl`、`backchannelLogoutUrl`、`createdAt` 和 `updatedAt`。`Identity` 包含 `id`、`userId`、`providerId`、`subject`、`email` 和 `lastLoginAt`。按用户查看或绑定身份时，每项还包含 `createdAt`。`ScimToken` 包含 `id`、`name`、`prefix`、`providerId`、`createdAt`、`lastUsedAt` 和 `revokedAt`。
 

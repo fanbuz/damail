@@ -61,11 +61,15 @@ DaMail 根据 discovery 公布的方式向令牌端点认证客户端。配置�
 | `client_secret_post` | 表单中发送 `client_id` 和 `client_secret`。 |
 | `none` | 公共客户端留空密钥，表单中只发送 `client_id`。 |
 
+新建公共客户端时留空密钥即可。编辑已有密钥的身份源时，留空会保留密钥。要切换到公共客户端，请选择「清除已保存的密钥，改用公共客户端」。更改 Issuer 或 Client ID 时，须重新填写密钥或明确清除已有密钥。
+
 只有管理员可以配置身份端点。请求使用项目已有的限时、限响应大小 HTTP 客户端，并明确允许访问内网身份源。除本机/内网 IP、单段服务名及 `.local` 域名外，要求 HTTPS。内网 DNS 名称也可使用 HTTPS。请求不跟随重定向。配置身份源意味着信任该源提供的内网端点，请使用可信 IdP。
 
 ## SSO 会话有效期
 
 在「设置 → 单点登录」中，可为每个身份源设置 **SSO 会话有效期**。默认 30 天，管理 API 接受 300 至 2,592,000 之间的整数秒数。新设置从下次登录起生效，已有会话按原时间到期。
+
+在 SSO 会话中修改本地密码会保留原会话的到期时间。会话到期时，邮件事件流和助手对话流会断开。MCP 使用网页会话时受同一期限约束，独立签发的 API Key 和 OAuth 令牌按各自的规则校验。
 
 DaMail 会话到期后，用户需通过身份源重新登录。如果身份源会话仍然有效，通常可以无感完成。身份源不支持 Back-Channel Logout 时，建议使用较短的有效期，例如 8 到 12 小时。
 
@@ -174,11 +178,21 @@ DELETE 默认也只停用。实例开关「SCIM DELETE 物理删除用户」默�
 
 Back-channel logout 验证签名、issuer、audience、近期 `iat`、有效的 `exp`、唯一 `jti`、标准 logout event，以及 `sub` 或 `sid`。带有 nonce 或重复 `jti` 的令牌会被拒绝。DaMail 退出该身份源下匹配的会话。有 `sid` 时，范围限定为该 IdP 会话。密码会话和其他身份源的会话继续有效。
 
-## 身份源配置示例
+## Keycloak 配置示例
 
-在身份源登记 DaMail 的 OIDC 客户端，启用授权码流程与 PKCE S256，填写完整的回调与登出返回地址。在 DaMail 中填写发行者地址（例如 `https://identity.example.com`）、Client ID 和 Secret。使用群组同步角色时，先检查测试用户的 claim，填写精确的群组值，并确保身份源提供完整的群组声明。
+在目标 realm 创建 OpenID Connect 客户端，开启授权码流程和客户端认证，要求 PKCE S256，登记精确回调与登出返回地址。将 realm issuer、Client ID、Secret 填入 DaMail。需要角色同步时添加 groups mapper，并配置客户端 Backchannel Logout URL。要求邮箱已验证前，应确认用户已完成邮箱验证。具体界面见 [Keycloak 管理指南](https://www.keycloak.org/docs/latest/server_admin/)。
 
-使用 SCIM 时，在同步服务填写 SCIM 基础 URL 和生成的 Bearer 令牌，映射已支持的用户属性，关闭群组同步。目录中的独立对象 ID 可写入 `externalId`。OIDC subject 扩展必须填写此客户端实际收到的 `sub`，可由可信集成提供，也可在 DaMail 由管理员预绑定。由 SCIM 负责开户但暂时没有 subject 映射时，请关闭 JIT。
+Issuer 示例为 `https://identity.example.com/realms/company`。群组路径必须匹配该 realm 实际输出。如使用独立的 SCIM 同步服务或适配器，请确保它提交的 subject 与 Keycloak 向该客户端签发的 `sub` 一致。
+
+## Microsoft Entra ID 配置示例
+
+创建单租户 Web 应用注册，添加 DaMail 回调地址并创建客户端密钥。在应用注册的「终结点」中打开该租户的 OpenID Connect 元数据文档，将其中的 `issuer` 原样填入 DaMail，Client ID 使用 Application (client) ID。选择租户专属的 v2.0 终结点，避开 `common` 和 `organizations`。请求 `openid profile email`，并配置租户实际提供的属性。参考 [Microsoft OIDC 文档](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc)。
+
+先检查真实 ID Token，再启用邮箱和群组规则。租户未提供 `email_verified` 时，可以通过可信身份代理补充已验证声明，或明确关闭该身份源的验证要求。若 groups 返回对象 ID，请填对象 ID。DaMail 不会向 Microsoft Graph 查询群组超限结果，请提供完整 groups，或关闭角色同步。
+
+在企业应用的 SCIM 预配配置中，将 Tenant URL 填为 SCIM 基础地址（例如 `https://mail.example.com/scim/v2`），Secret Token 填为 DaMail 生成的令牌。只映射支持的用户属性，关闭群组同步。参考 [Microsoft SCIM 配置指南](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups) 和 [属性映射](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/customize-application-attributes)。
+
+**不能默认把 Entra `objectId`/`oid` 当作 OIDC `sub`。** 目录对象 ID 可写入 `externalId`。只有与 `sub` 实际一致才可映射到 subject 扩展，否则需可信集成/身份代理提供此客户端的真实 subject，或管理员预绑定。SCIM 无法从邮箱或目录对象 ID 推导应用专属 subject。未绑定 subject 时请关闭 JIT，避免生成另一个独立账户。
 
 ## 身份源对接清单
 

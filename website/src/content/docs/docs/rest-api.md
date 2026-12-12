@@ -97,8 +97,8 @@ Common errors are `403 admin_required` for member sessions, `403 password_change
 | DELETE | `/api/admin/users/:id` | Admin session | — | `200 {ok:true}` | `404 not found`, `409 last_admin`, `cannot_modify_self`, `break_glass_protected` |
 | GET | `/api/admin/sso/providers` | Admin session | — | `200 {items: Provider[]}` | — |
 | GET | `/api/admin/sso/providers/:id` | Admin session | — | `200 Provider` | `404 provider_not_found` |
-| POST | `/api/admin/sso/providers` | Admin session | `ProviderInput` | `201 Provider` | `409 already_exists` |
-| PUT | `/api/admin/sso/providers/:id` | Admin session | `ProviderInput`. Omit `clientSecret` to keep it, or pass `""` to clear it. | `200 Provider` | `404 provider_not_found`, `409 provider_identity_immutable`, `last_login_method`, `already_exists` |
+| POST | `/api/admin/sso/providers` | Admin session | `ProviderInput` | `201 Provider` | `400 invalid_session_max_age`, `409 already_exists` |
+| PUT | `/api/admin/sso/providers/:id` | Admin session | `ProviderInput`. Pass `clientSecret: ""` to clear the secret. | `200 Provider` | `400 invalid_session_max_age`, `400 client_secret_decision_required`, `404 provider_not_found`, `409 provider_identity_immutable`, `last_login_method`, `already_exists` |
 | POST | `/api/admin/sso/providers/:id/test` | Admin session | — | `200 {ok:true, issuer, signingKeys, callbackUrl, backchannelLogoutUrl, rpLogout}` | `404 provider_not_found`, `400 issuer_mismatch`, `invalid_discovery`, `invalid_jwks`, `502 idp_request_failed`, `invalid_idp_response` |
 | DELETE | `/api/admin/sso/providers/:id` | Admin session | — | `200 {ok:true}` | `404 provider_not_found`, `409 last_login_method`, `break_glass_protected` |
 | GET | `/api/admin/sso/policy` | Admin session | — | `200 {disableMemberPassword, scimHardDelete}` | — |
@@ -111,7 +111,9 @@ Common errors are `403 admin_required` for member sessions, `403 password_change
 | POST | `/api/admin/sso/tokens` | Admin session | `{name, providerId}` | `201 ScimToken` with one-time `token` | `404 provider_not_found` |
 | DELETE | `/api/admin/sso/tokens/:id` | Admin session | — | `200 {ok:true}` | `404 token_not_found` |
 
-`ProviderInput` requires `slug`, `name`, `issuer` and `clientId`. Optional fields are `type` (`oidc`), `clientSecret`, `scopes`, `claims` (`username`, `email`, `name`, `groups`), `allowedEmailDomains`, `jitProvisioning`, `defaultRole`, `adminGroups`, `requireEmailVerified` and `enabled`. Preserve settings on PUT by including their existing values. See [OIDC configuration](/docs/sso-scim/#addresses-and-configuration) for behavior and defaults.
+`ProviderInput` requires `slug`, `name`, `issuer` and `clientId`. Optional fields are `type` (`oidc`), `clientSecret`, `scopes`, `claims` (`username`, `email`, `name`, `groups`), `allowedEmailDomains`, `jitProvisioning`, `defaultRole`, `adminGroups`, `requireEmailVerified`, `sessionMaxAgeSec` and `enabled`. PUT preserves omitted `clientSecret` and `sessionMaxAgeSec` values. If the issuer or client ID changes, explicitly replace or clear any saved secret. Include existing values for other settings you want to keep. See [OIDC configuration](/docs/sso-scim/#addresses-and-configuration) for behavior and defaults.
+
+`sessionMaxAgeSec` accepts whole seconds from 300 through 2,592,000 inclusive. Omit it on creation or pass `null` to use the 30-day default. On update, `null` restores the default. Only new sign-ins use the updated lifetime.
 
 `Provider` includes the saved settings (excluding the secret), `id`, `hasClientSecret`, `callbackUrl`, `backchannelLogoutUrl`, `createdAt` and `updatedAt`. `Identity` contains `id`, `userId`, `providerId`, `subject`, `email` and `lastLoginAt`. The per-user listing and binding routes also include `createdAt` on each identity. `ScimToken` contains `id`, `name`, `prefix`, `providerId`, `createdAt`, `lastUsedAt` and `revokedAt`.
 
