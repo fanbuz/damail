@@ -4,7 +4,7 @@ import { App, Button, Flex, Modal, Tooltip, Typography } from 'antd';
 import { useState } from 'react';
 import { api, ApiError, type AccountSummary } from '../api';
 import { intlLocale, t } from '../i18n';
-import { moveAccount } from '../lib/accountOrder';
+import { moveAccount, sortAccountsByName } from '../lib/accountOrder';
 import { accountIconDomain, colorFor } from '../lib/format';
 import { SenderAvatar } from './SenderAvatar';
 
@@ -13,15 +13,16 @@ type Mailbox = Pick<AccountSummary, 'id' | 'name' | 'email' | 'provider' | 'colo
 export function AccountOrderButton({ accounts, compact }: { accounts: Mailbox[]; compact?: boolean }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
   // 打开时复制列表，后台同步刷新状态时不打断正在进行的排序。
   const [draft, setDraft] = useState<Mailbox[] | null>(null);
   const [saving, setSaving] = useState(false);
   const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
   const c = t.accounts;
-  if (accounts.length < 2 && !draft) return null;
+  if (accounts.length < 2 && !open && !draft) return null;
 
   const close = () => {
-    setDraft(null);
+    setOpen(false);
     setDrag(null);
   };
   const refresh = () => Promise.all(['accounts', 'admin-accounts'].map((key) => qc.invalidateQueries({ queryKey: [key] })));
@@ -44,33 +45,38 @@ export function AccountOrderButton({ accounts, compact }: { accounts: Mailbox[];
     }
   };
 
-  const open = () => setDraft(accounts.slice());
+  const openModal = () => {
+    setDraft(accounts.slice());
+    setOpen(true);
+  };
   const sortByName = () => {
-    const collator = new Intl.Collator(intlLocale(), { numeric: true });
-    if (draft) setDraft(draft.slice().sort((a, b) => collator.compare(a.name, b.name)));
+    if (draft) setDraft(sortAccountsByName(draft, intlLocale()));
   };
   const restore = () => {
     if (draft) setDraft(draft.slice().sort((a, b) => a.id - b.id));
   };
+  const unchanged = !draft || (draft.length === accounts.length && draft.every((a, i) => a.id === accounts[i]?.id));
   return (
     <>
       {compact ? (
         <Tooltip title={c.reorder}>
-          <Button type="text" size="small" aria-label={c.reorder} icon={<SortAscendingOutlined />} onClick={open} />
+          <Button type="text" size="small" aria-label={c.reorder} icon={<SortAscendingOutlined />} onClick={openModal} />
         </Tooltip>
       ) : (
-        <Button icon={<SortAscendingOutlined />} onClick={open}>
+        <Button icon={<SortAscendingOutlined />} onClick={openModal}>
           {c.reorder}
         </Button>
       )}
       <Modal
         title={c.reorder}
-        open={!!draft}
+        open={open}
         okText={t.common.save}
-        okButtonProps={{ disabled: draft?.every((a, i) => a.id === accounts[i]?.id) }}
+        okButtonProps={{ disabled: unchanged }}
+        cancelButtonProps={{ disabled: saving }}
         confirmLoading={saving}
         onOk={save}
         onCancel={() => !saving && close()}
+        afterClose={() => setDraft(null)}
       >
         <Typography.Paragraph type="secondary">{c.orderHint}</Typography.Paragraph>
         <Flex gap={8} wrap style={{ marginBottom: 12 }}>
@@ -95,6 +101,7 @@ export function AccountOrderButton({ accounts, compact }: { accounts: Mailbox[];
               onDragOver={(e) => {
                 if (!drag) return;
                 e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
                 if (i !== drag.to) setDrag({ ...drag, to: i });
               }}
               onDrop={(e) => {
