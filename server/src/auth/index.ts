@@ -8,7 +8,7 @@ import { sha256, signSession, verifySession } from '../lib/crypto.js';
 import { adoptUserLocale, t } from '../i18n/index.js';
 import { challenge401, challenge403, resolveOAuthToken } from '../oauth/resource.js';
 import { OAUTH_SCOPES, type OAuthScope } from '../oauth/scopes.js';
-import { activeUser, resolveScope, withTenant } from '../services/tenancy.js';
+import { activeUser, forOperation, resolveScope, withTenant } from '../services/tenancy.js';
 import type { Scope } from '../services/mail.js';
 
 export type AuthContext = {
@@ -221,7 +221,7 @@ export function restrictTemporarySessions(): MiddlewareHandler {
   };
 }
 
-async function resolveApiKey(token: string): Promise<AuthContext | null> {
+async function resolveApiKey(token: string, shared = false): Promise<AuthContext | null> {
   const key = await db.query.apiKeys.findFirst({
     where: and(eq(apiKeys.keyHash, sha256(token)), isNull(apiKeys.revokedAt)),
   });
@@ -239,7 +239,7 @@ async function resolveApiKey(token: string): Promise<AuthContext | null> {
     userId: key.userId,
     role: user.role,
     scopes: key.scopes,
-    scope: await resolveScope(key.userId, key.accountIds),
+    scope: await resolveScope(key.userId, key.accountIds, shared && key.accountIds !== null),
     apiKeyId: key.id,
     apiKeyVersion: sha256(key.keyHash),
   };
@@ -255,7 +255,7 @@ export async function revalidateEventScope(c: Context<AppEnv>): Promise<Scope | 
   if (auth.kind === 'session') return await readSession(c, true) === auth.userId && !sessionUsers.get(c)?.mustChangePassword ? resolveScope(auth.userId) : null;
   const token = bearerToken(c.req.header('authorization') ?? '');
   if (auth.kind !== 'apiKey' || !token) return null;
-  const current = await resolveApiKey(token);
+  const current = await resolveApiKey(token, true);
   return current?.userId === auth.userId && current.apiKeyId === auth.apiKeyId && current.scopes.includes('read') ? current.scope : null;
 }
 
@@ -265,7 +265,7 @@ export async function revalidateEventScope(c: Context<AppEnv>): Promise<Scope | 
  * - dm_ 开头是 API Key；其他令牌只有 opts.oauth（/mcp）且启用了 MCP OAuth 时才按 OAuth access token 校验
  * - 没有 Authorization 头时才使用网页会话；不同凭证不会合并权限
  */
-export function requireAuth(scope?: string, opts: { oauth?: boolean } = {}): MiddlewareHandler<AppEnv> {
+export function requireAuth(scope?: string, opts: { oauth?: boolean; shared?: boolean } = {}): MiddlewareHandler<AppEnv> {
   const oauthEnabled = () => Boolean(opts.oauth && config.mcpOAuth.enabled);
   const deny = (c: Parameters<MiddlewareHandler<AppEnv>>[0], error?: { code: 'invalid_token' | 'invalid_request'; description: string }) => {
     if (oauthEnabled()) c.header('WWW-Authenticate', challenge401(error));
@@ -277,12 +277,12 @@ export function requireAuth(scope?: string, opts: { oauth?: boolean } = {}): Mid
     if (header !== undefined) {
       const token = bearerToken(header);
       if (!token) return deny(c, { code: 'invalid_request', description: 'Authorization header must use the Bearer scheme' });
-      if (token.startsWith('dm_')) auth = await resolveApiKey(token);
+      if (token.startsWith('dm_')) auth = await resolveApiKey(token, opts.shared);
       else if (oauthEnabled()) auth = await resolveOAuthToken(token);
       if (!auth) return deny(c, { code: 'invalid_token', description: 'The access token is invalid, expired or revoked' });
     } else {
       const uid = await readSession(c);
-      if (uid) auth = { kind: 'session', userId: uid, role: sessionUsers.get(c)!.role, scopes: SESSION_SCOPES, scope: await resolveScope(uid) };
+      if (uid) auth = { kind: 'session', userId: uid, role: sessionUsers.get(c)!.role, scopes: SESSION_SCOPES, scope: await resolveScope(uid, null, opts.shared === true) };
     }
     if (!auth) return deny(c);
     await adoptUserLocale(auth.userId);
@@ -316,7 +316,7 @@ export function requireSession(): MiddlewareHandler<AppEnv> {
       return c.json({ error: 'missing x-damail header' }, 403);
     }
     const user = sessionUsers.get(c)!;
-    const auth: AuthContext = { kind: 'session', userId: uid, role: user.role, scopes: SESSION_SCOPES, scope: await resolveScope(uid) };
+    const auth: AuthContext = { kind: 'session', userId: uid, role: user.role, scopes: SESSION_SCOPES, scope: await resolveScope(uid, null, false) };
     c.set('auth', auth);
     await withTenant(auth.scope, next);
   };
@@ -326,7 +326,10 @@ export function requireSession(): MiddlewareHandler<AppEnv> {
 export function requireScope(scope: string): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (!c.var.auth.scopes.includes(scope)) return c.json({ error: t().common.missingScope(scope) }, 403);
-    await next();
+    const auth = c.var.auth;
+    const narrowed = forOperation(auth.scope, scope);
+    c.set('auth', { ...auth, scope: narrowed });
+    await withTenant(narrowed, next);
   };
 }
 
@@ -337,7 +340,7 @@ export function actorOf(auth: AuthContext) {
   return `user:${auth.userId}`;
 }
 
-/** 实例管理权限与邮箱访问范围独立，管理员同样只能读取自己的邮件。 */
+/** 实例管理权限与邮箱访问范围独立，管理员也需经持有人委派。 */
 export function requireAdmin(): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (c.var.auth?.role !== 'admin') return c.json({ error: 'admin_required' }, 403);

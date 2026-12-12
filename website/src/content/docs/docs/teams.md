@@ -48,13 +48,30 @@ Administrators can change roles and enable or disable accounts in **Members**. D
 
 ## Account security history
 
-Unread changes appear after sign-in. Mark individual entries as read or open **Account settings** to review earlier changes. The history covers deactivation, reactivation, password resets, administrative changes to sign-in identities and mailbox transfers in both directions. Each entry records the time and actor. Transfers include the mailbox address at the time. A transfer out and back leaves both entries visible.
+Unread changes appear after sign-in. Mark individual entries as read or open **Account settings** to review earlier changes. The history covers deactivation, reactivation, password resets, administrative changes to sign-in identities, delegation changes and mailbox transfers in both directions. Each entry records the time and actor. Delegations and transfers include the mailbox address at the time. A transfer out and back leaves both entries visible.
 
 Administrators can verify their management actions in the audit log. Each affected member has a separate, private history. Subscribe to **Account security changes** on a personal notification channel for alerts. Disabled accounts retain their history and receive no alerts. Permanently deleting the member deletes their personal history.
 
+## Sharing and delegation
+
+When adding an address such as `support@` manually, select **Team mailbox**. The mailbox keeps a single owner. No one else gets automatic access, including administrators. Owners can also share an existing personal mailbox.
+
+1. As the owner, open **Settings → Accounts → Sharing & delegation**, enter a username and select permissions. Adding, changing or revoking access creates an audit record and notifies both members.
+2. **Read** covers messages, original sources and attachments. **Organize** lets a member change read, star, archive and reply status, move mail or delete it. These changes are visible to everyone with access.
+3. **Draft & review** lets a member write drafts, submit them for approval and review or reject other members’ pending drafts. A review applies only to that revision. It never sends mail. The owner or a member with **Send directly** can approve and send. Sending permission includes draft access.
+4. Members with organize or draft access can claim a reply on a message. Each message has one assignee at a time. The assignee or the owner can release the claim.
+
+Rules, notifications and automatic AI analysis use the owner’s settings. Labels, contact notes and ignored senders remain personal. Collaborators cannot see connection credentials or change mailbox settings.
+
+API keys and MCP OAuth grants covering all owned mailboxes exclude shared mailboxes. For a read-only integration, select each mailbox and grant read access only. Revoking delegation removes that mailbox from existing credentials and revokes credentials that lose their last mailbox. Granting access again does not restore those selections. Disabling a member clears incoming and outgoing grants. Queued mail returns to drafts when its delegated sender loses permission to send.
+
+## Outbound audit
+
+Administrators can enable outbound auditing in **Audit logs → Outbound audit**. It is off by default. Members see a notice when it is enabled. DaMail records only successful outgoing mail during that period. Administrators can view the time, sender, all recipient addresses (including Cc and Bcc) and subject. Bodies and attachments are excluded. Turning it off stops recording and hides existing entries. The audit log retention period applies.
+
 ## Offboarding and mailbox transfers
 
-Each mailbox has one owner at a time. When a member leaves, **disable the member before transferring any mailboxes**. Disabling ends existing sessions, preventing an administrator from silently transferring an active member’s mailbox to themselves to read the mail. Handovers between active members are planned as part of [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
+Each mailbox has one owner at a time. When a member leaves, **disable the member before transferring any mailboxes**. Disabling ends existing sessions, preventing an administrator from silently transferring an active member’s mailbox to themselves to read the mail. For active members, the owner can [delegate access](/docs/teams/#sharing-and-delegation) while retaining ownership.
 
 1. In **Settings → Members**, disable the departing member.
 2. Open their action menu and choose **Transfer mailbox**. Select an active recipient for each mailbox. The previous owner stays disabled.
@@ -78,7 +95,7 @@ Use **Account settings** and your current password to change your own password. 
 
 - **Personal settings** belong to the signed-in user. These include mailboxes, rules, labels, notification channels, report settings, the analysis switch and which mailboxes it analyzes, API keys, OAuth grants, language, contact notes and ignored senders.
 - **Instance settings** are managed by administrators. These include AI providers, models and API credentials, mail security detection, MCP OAuth configuration, update checks and proxy management. Members can select an existing proxy for their own mailbox.
-- **Mailbox data** is scoped to its owner, including for users with the Administrator role. Administrators can see mailbox IDs and addresses for handover. Only owners can read their mail.
+- **Mailbox data** is available to the owner and the members they authorize. Administrators can see mailbox IDs and addresses for handover. Reading messages still requires a grant from the owner.
 - **Personal audit records** are available to their owner. Administrators can also view anonymous authentication failures and instance AI usage.
 
 ## Upgrade an existing installation

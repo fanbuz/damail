@@ -41,9 +41,23 @@ description: REST API、收信规则格式和 Webhook
 | PATCH / DELETE | `/api/v1/drafts/:id` | 修改 / 删除草稿（draft） |
 | POST / DELETE | `/api/v1/drafts/:id/attachments[/:index]` | 上传（multipart，字段 `file`）/ 删除附件（draft） |
 | POST | `/api/v1/drafts/:id/submit` | 提交审批（draft） |
-| POST | `/api/v1/drafts/:id/send` | 放入发送队列 `{delaySec?, sendAt?}`（send） |
+| POST | `/api/v1/drafts/:id/send` | 放入发送队列 `{delaySec?, sendAt?, revision?}`（send），网页审批须提供当前版本 |
 | POST | `/api/v1/drafts/:id/cancel` | 撤销发送（draft） |
 | POST | `/api/v1/drafts/:id/reject` | 拒绝待审批邮件（仅网页登录态） |
+
+## 共享与委派
+
+以下接口仅允许网页登录态，写入请求须携带 `X-DaMail: 1`。创建邮箱时可传 `teamMailbox: true` 标明用途。管理委派的权限始终归持有人。`GET /api/v1/accounts` 在受委派的邮箱上返回 `permissions`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/sharing/accounts/:id/grants` | 持有人查看授权成员与权限 |
+| PUT | `/api/sharing/accounts/:id/grants` | 添加或替换委派，如 `{"username":"bob","scopes":["read","draft"]}`。必选 `read`，可选 `organize`、`draft`、`send`，其中 `send` 依赖 `draft` |
+| DELETE | `/api/sharing/accounts/:id/grants/:userId` | 撤销委派并收回该邮箱的凭证访问权 |
+| PUT / DELETE | `/api/sharing/messages/:id/claim` | 认领或解除认领。重复认领返回 409 |
+| POST | `/api/v1/drafts/:id/review` | 传 `{"revision":3}` 确认已审阅他人的 `pending` 草稿，版本冲突返回 409，不投递邮件 |
+| GET / PUT | `/api/sharing/outbound` | 成员读取审计状态。仅管理员可写入 `{"enabled":true}` 或 `{"enabled":false}` |
+| GET | `/api/sharing/outbound/records?before=<id>` | 仅管理员可查，按 ID 倒序返回最多 50 条 `items`。关闭审计时返回 404 |
 
 ## 收信规则
 
@@ -85,10 +99,10 @@ description: REST API、收信规则格式和 Webhook
 
 以下两个接口只接受本人网页会话。管理员无法指定其他用户。写请求须带 `x-damail: 1`。
 
-- `GET /api/auth/security-events` 按 ID 倒序返回 `{items}`，每页最多 50 条。`unread=1` 只列未读，`before=<id>` 查询更早记录。每条包含 `id`、`userId`、`createdAt`、`actor`、`event`、`email` 和 `readAt`。非过户事件的邮箱为空，未读时间为 null。
+- `GET /api/auth/security-events` 按 ID 倒序返回 `{items}`，每页最多 50 条。`unread=1` 只列未读，`before=<id>` 查询更早记录。每条包含 `id`、`userId`、`createdAt`、`actor`、`event`、`email` 和 `readAt`。委派与过户事件包含邮箱地址，未读时间为 null。
 - `POST /api/auth/security-events/:id/read` 标记已读，返回 `{ok:true}`。记录不存在或属于他人时返回 404。
 
-事件类型为 `transfer_out`、`transfer_in`、`password_reset`、`identity_bound`、`identity_unbound`、`disabled`、`enabled`。操作者为操作时的用户名，自动化操作使用 `scim:<id>` 或 `cli`。
+事件类型为 `grant_added`、`grant_changed`、`grant_removed`、`transfer_out`、`transfer_in`、`password_reset`、`identity_bound`、`identity_unbound`、`disabled`、`enabled`。操作者为操作时的用户名，自动化操作使用 `scim:<id>` 或 `cli`。
 
 `POST /api/v1/messages/:id/reanalyze` 只在发起时与执行时均有权限的邮箱内同步副本。批量会话操作和规则排序中任一 ID 越界，整批返回 404。查询其他成员的标签引用、过户后写入原成员的草稿或重新授权邮箱也返回 404。
 
@@ -130,7 +144,7 @@ description: REST API、收信规则格式和 Webhook
 | POST | `/api/admin/sso/tokens` | 管理员会话 | `{name, providerId}` | `201 ScimToken`，附带仅显示一次的 `token` | `404 provider_not_found` |
 | DELETE | `/api/admin/sso/tokens/:id` | 管理员会话 | — | `200 {ok:true}` | `404 token_not_found` |
 
-离职交接先调用 `PATCH /api/admin/users/:id` 并传 `{"disabled":true}`。停用会结束成员会话，防止管理员悄悄接管在用邮箱。单个过户和带 `transferAccountsTo` 的删除都会在事务中检查原成员状态。若原成员仍在职或已重新启用，接口返回 `409 {"error":"source_member_active"}`。单个过户后原成员保持停用。在职成员之间的交接由后续的[共享与委派设计（上游议题 #37）](https://github.com/gopkg-dev/damail/issues/37)提供，管理员不能代办。
+离职交接先调用 `PATCH /api/admin/users/:id` 并传 `{"disabled":true}`。停用会结束成员会话，防止管理员悄悄接管在用邮箱。单个过户和带 `transferAccountsTo` 的删除都会在事务中检查原成员状态。若原成员仍在职或已重新启用，接口返回 `409 {"error":"source_member_active"}`。单个过户后原成员保持停用。在职成员可由持有人通过[共享与委派](/zh/docs/teams/#共享与委派)协作，邮箱所有权保持不变。
 
 邮箱清单和过户接口只返回元数据。接手人必须存在、未停用且不是当前所有者。有邮箱时，未指定有效的唯一处置方式会返回 `409 {"error":"member_has_accounts","accounts":[{"id":7,"email":"sales@example.com"}]}`。核对清单后，传 `{"transferAccountsTo":3}` 在同一事务中移交所有邮箱并删除原成员，或传 `{"deleteAccounts":true}` 永久删除该成员和全部邮件。永久删除无须先停用。详见[成员离职与邮箱过户](/zh/docs/teams/#成员离职与邮箱过户)。
 

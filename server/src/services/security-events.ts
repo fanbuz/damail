@@ -5,6 +5,9 @@ import type { Tx } from './member-lock.js';
 
 function description(event: SecurityEvent) {
   return {
+    grant_added: L('已添加邮箱委派', 'Mailbox access granted'),
+    grant_changed: L('已更改邮箱权限', 'Mailbox permissions changed'),
+    grant_removed: L('已撤销邮箱委派', 'Mailbox access revoked'),
     transfer_out: L('邮箱转出', 'Mailbox transferred out'),
     transfer_in: L('邮箱转入', 'Mailbox transferred in'),
     password_reset: L('管理员重设了密码', 'Password reset by an administrator'),

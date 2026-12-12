@@ -15,6 +15,7 @@ import { ActionError } from './actions.js';
 import { parseRaw, readRaw } from './ingest.js';
 import { lockGrantedAccounts, mailboxGrant } from './mailbox-access.js';
 import { accountScopeSql } from './tenancy.js';
+import { visibleDrafts } from './draft-visibility.js';
 import { emitDraftEvent } from './notify.js';
 import { dateTimeFormat, L } from '../i18n/index.js';
 
@@ -297,6 +298,7 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
     note: data.note ?? null,
     followUpDays: data.followUpDays ?? null,
     source,
+    createdByUserId: auth.userId,
     createdByKeyId: auth.kind === 'apiKey' ? (auth.apiKeyId ?? null) : null,
     createdByOauthId: auth.kind === 'oauth' ? (auth.oauth?.authorizationId ?? null) : null,
   };
@@ -356,9 +358,11 @@ export function ownsDraft(auth: AuthContext, d: Pick<Draft, 'createdByKeyId' | '
   }
 }
 
-async function loadOwned(auth: AuthContext, id: number): Promise<Draft> {
+async function loadOwned(auth: AuthContext, id: number, review = false): Promise<Draft> {
   const d = await getDraft(auth, id);
   if (!d) throw new ActionError(L('草稿不存在或无权访问', 'Draft not found or not accessible'), 404);
+  if (auth.scope.delegated?.[d.accountId] && d.createdByUserId !== auth.userId && !(review && d.status === 'pending'))
+    throw new ActionError('not found', 404);
   if (!ownsDraft(auth, d))
     throw new ActionError(
       auth.kind === 'oauth'
@@ -423,12 +427,11 @@ async function assertOAuthSendQuota(auth: AuthContext, tx: Tx) {
 }
 
 export async function getDraft(auth: AuthContext, id: number) {
-  return await db.query.drafts.findFirst({ where: and(eq(drafts.id, id), accountScopeSql(sql`${drafts.accountId}`, auth.scope)) }) ?? null;
+  return await db.query.drafts.findFirst({ where: and(eq(drafts.id, id), visibleDrafts(auth.scope, auth)) }) ?? null;
 }
 
 export async function listDrafts(auth: AuthContext, opts: { status?: string[]; threadId?: string; limit?: number } = {}) {
-  const conds: SQL[] = [];
-  if (!auth.scope.system) conds.push(auth.scope.accountIds.length ? inArray(drafts.accountId, auth.scope.accountIds) : sql`false`);
+  const conds: SQL[] = [visibleDrafts(auth.scope, auth)];
   if (opts.status?.length) conds.push(inArray(drafts.status, opts.status));
   if (opts.threadId) conds.push(eq(drafts.threadId, opts.threadId));
   return db
@@ -447,6 +450,10 @@ export async function listDrafts(auth: AuthContext, opts: { status?: string[]; t
       snippet: sql<string>`left(${drafts.body}, 200)`,
       attachmentCount: sql<number>`jsonb_array_length(${drafts.attachments})::int`,
       status: drafts.status,
+      createdByUserId: drafts.createdByUserId,
+      reviewedBy: drafts.reviewedBy,
+      reviewedRevision: drafts.reviewedRevision,
+      revision: drafts.revision,
       source: drafts.source,
       note: drafts.note,
       error: drafts.error,
@@ -597,7 +604,7 @@ export async function submitDraft(auth: AuthContext, id: number, note?: string) 
   await checkSendable(d);
   const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)
-    .set({ status: 'pending', error: null, note: note ?? d.note, updatedAt: new Date() })
+    .set({ status: 'pending', reviewedBy: null, reviewedRevision: null, error: null, note: note ?? d.note, updatedAt: new Date() })
     .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision)))
     .returning());
   if (!row) throw draftChanged();
@@ -609,10 +616,10 @@ export async function submitDraft(auth: AuthContext, id: number, note?: string) 
 
 /** 放入发送队列，sendAt 之前可以撤销；网页审批 pending 草稿也走这里 */
 export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec?: number; sendAt?: Date; revision?: number } = {}) {
-  const d = await loadOwned(auth, id);
+  const d = await loadOwned(auth, id, true);
   if (!EDITABLE.has(d.status)) throw new ActionError(L(`当前状态（${d.status}）不能发送`, `Cannot send in the current state (${d.status})`), 409);
   // OAuth 客户端不能直接发出待审批的邮件：审批只能由用户在网页上完成
-  if (auth.kind === 'oauth' && d.status === 'pending')
+  if (d.status === 'pending' && (auth.kind === 'oauth' || (auth.kind !== 'session' && auth.scope.delegated?.[d.accountId])))
     throw new ActionError(L('待审批的邮件只能由用户在网页上批准', 'Mail awaiting approval can only be approved by the user on the web'), 403);
   // 网页批准必须带上用户审阅的版本号，审阅期间 Agent 改过内容就拒绝，不能发出用户没看过的内容
   if (auth.kind === 'session' && d.status === 'pending' && opts.revision === undefined)
@@ -628,7 +635,8 @@ export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec
     await assertOAuthSendQuota(auth, tx);
     const [queued] = await tx
       .update(drafts)
-      .set({ status: 'queued', sendAt, error: null, attempts: 0, updatedAt: new Date() })
+      .set({ status: 'queued', sendAt, error: null, attempts: 0, updatedAt: new Date(),
+        delegatedSenderId: auth.scope.delegated?.[d.accountId] ? auth.userId : null })
       .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision)))
       .returning();
     return queued;
@@ -661,8 +669,23 @@ export async function cancelDraft(auth: AuthContext, id: number) {
   return row;
 }
 
+// 审阅不触发投递。修改正文、收件人或附件都会使原审阅版本失效。
+export async function reviewDraft(auth: AuthContext, id: number, revision: number) {
+  if (auth.kind !== 'session') throw new ActionError('forbidden', 403);
+  const d = await loadOwned(auth, id, true);
+  if (d.createdByUserId === auth.userId && !d.createdByKeyId && !d.createdByOauthId)
+    throw new ActionError(L('不能审阅自己撰写的草稿', 'You cannot review your own draft'), 403);
+  const [row] = await writeDraft(auth, d, tx => tx.update(drafts)
+    .set({ reviewedBy: auth.userId, reviewedRevision: revision, updatedAt: new Date() })
+    .where(and(eq(drafts.id, id), eq(drafts.status, 'pending'), eq(drafts.revision, revision))).returning());
+  if (!row) throw draftChanged();
+  audit(actorOf(auth), 'draft.review', { accountId: row.accountId, target: `draft:${id}`, detail: { revision } });
+  publish(row);
+  return row;
+}
+
 export async function rejectDraft(auth: AuthContext, id: number, reason?: string) {
-  const d = await loadOwned(auth, id);
+  const d = await loadOwned(auth, id, true);
   if (d.status !== 'pending') throw new ActionError(L('只能拒绝待审批的邮件', 'Only mail awaiting approval can be rejected'), 409);
   const [row] = await writeDraft(auth, d, (tx) => tx
     .update(drafts)

@@ -70,6 +70,7 @@ import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
 import { labelHasName, labelName } from './Labels';
+import { AuditNotice } from './OutboundAudit';
 import { SecurityEvents } from './SecurityEvents';
 import { AccountSettingsModal } from './AccountSettings';
 import { AccountOrderButton } from './AccountOrderButton';
@@ -395,7 +396,7 @@ function Shell({ userId, username, isAdmin }: { userId: number; username: string
         label: (
           <Tooltip title={`${a.email} · ${t.layout.accountStatus[a.status]}${a.lastError ? `：${a.lastError}` : ''}`} placement="right">
             <Flex justify="space-between" align="center" gap={8}>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.name}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{(a.permissions || a.teamMailbox) && `${t.sharing.shared} · `}{a.name}</span>
               {!openKeys.includes(`acc:${a.id}`) && a.inboxUnread > 0 && <span style={{ marginInlineEnd: 18 }}>{unreadMark(a.inboxUnread)}</span>}
             </Flex>
           </Tooltip>
@@ -520,7 +521,7 @@ function Shell({ userId, username, isAdmin }: { userId: number; username: string
           ],
         },
         ...(accountItems.length
-          ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data ?? []} compact />), accountItems, 'accounts')
+          ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data?.filter(a => !a.permissions) ?? []} compact />), accountItems, 'accounts')
           : []),
       ],
       drafts: DRAFT_TABS.map((tab) => ({
@@ -742,7 +743,8 @@ function Shell({ userId, username, isAdmin }: { userId: number; username: string
   const panelHidden = collapsed || !hasPanel(section) || assistantFull;
   // 在别的分区或者面板收起时看不到未读数，在「邮件」图标上挂个红点
   const mailDot = (panelHidden || section !== 'mail') && totalUnread > 0;
-  const startCompose = () => compose({ mode: 'new', accountId: Number(params.get('account')) || defaultSenderId(accounts.data) });
+  const writable = accounts.data?.filter(a => !a.permissions || a.permissions.includes('draft'));
+  const startCompose = () => compose({ mode: 'new', accountId: writable?.find(a => a.id === Number(params.get('account')))?.id ?? defaultSenderId(writable) });
   const current = SECTIONS.find((x) => x.key === section)!;
 
   const railItem = (x: (typeof SECTIONS)[number]) => (
@@ -857,7 +859,7 @@ function Shell({ userId, username, isAdmin }: { userId: number; username: string
               type="primary"
               aria-label={t.layout.compose}
               icon={<EditOutlined />}
-              disabled={!accounts.data?.length}
+              disabled={!writable?.length}
               style={{ width: 40, height: 40, marginBottom: 8, flex: 'none' }}
               onClick={startCompose}
             />
@@ -964,11 +966,12 @@ function Shell({ userId, username, isAdmin }: { userId: number; username: string
               />
             </Tooltip>
           </Flex>
+          <AuditNotice />
           {section === 'mail' && (
             <Button
               type="primary"
               icon={<EditOutlined />}
-              disabled={!accounts.data?.length}
+              disabled={!writable?.length}
               onClick={startCompose}
               className="compose-button"
               style={{ margin: '0 8px 8px', flex: 'none' }}

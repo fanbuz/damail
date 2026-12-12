@@ -92,7 +92,7 @@ export const userRoutes = new Hono<AppEnv>()
       if (!u) throw new ActionError('not found', 404);
       if (u.breakGlass) throw new ActionError('break_glass_protected', 409);
       if (body.disabled || body.role === 'member') await requireAnotherAdmin(tx, u, c.var.auth.userId);
-      const changed = await setMemberAccess(tx, id, body);
+      const changed = await setMemberAccess(tx, id, body, actor);
       if (Boolean(u.disabledAt) !== Boolean(changed.disabledAt)) await recordSecurityEvent(tx, id, actor, changed.disabledAt ? 'disabled' : 'enabled');
       return changed;
     });

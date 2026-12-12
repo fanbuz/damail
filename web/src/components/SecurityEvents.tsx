@@ -7,7 +7,7 @@ import { fullDate } from '../lib/format';
 
 type Change = {
   id: number;
-  event: 'transfer_in' | 'transfer_out' | 'identity_bound' | 'identity_unbound' | 'password_reset' | 'disabled' | 'enabled';
+  event: 'grant_added' | 'grant_changed' | 'grant_removed' | 'transfer_in' | 'transfer_out' | 'identity_bound' | 'identity_unbound' | 'password_reset' | 'disabled' | 'enabled';
   actor: string;
   createdAt: string;
   readAt: string | null;

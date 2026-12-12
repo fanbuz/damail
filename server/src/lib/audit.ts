@@ -4,7 +4,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { routePath } from 'hono/route';
 import type { AppEnv, AuthContext } from '../auth/index.js';
 import { db } from '../db/index.js';
-import { accounts, apiKeys, auditLogs, mcpAuthorizations, users } from '../db/schema.js';
+import { accounts, apiKeys, auditLogs, mcpAuthorizations, outboundAudit, users } from '../db/schema.js';
 import { maybeUserId } from '../services/tenancy.js';
 
 export type AuditSource = 'web' | 'api' | 'mcp' | 'oauth' | 'system';
@@ -288,6 +288,7 @@ export async function purgeAuditLogs() {
   const days = await auditRetentionDays();
   if (!days) return 0;
   const cutoff = new Date(Date.now() - days * 86_400_000);
+  await db.delete(outboundAudit).where(lt(outboundAudit.sentAt, cutoff));
   const removed = await db.delete(auditLogs).where(lt(auditLogs.createdAt, cutoff)).returning({ id: auditLogs.id });
   return removed.length;
 }

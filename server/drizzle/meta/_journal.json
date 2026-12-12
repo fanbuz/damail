@@ -253,6 +253,13 @@
       "when": 1797050433423,
       "tag": "0035_member_security",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797070567107,
+      "tag": "0036_shared_mailboxes",
+      "breakpoints": true
     }
   ]
 }

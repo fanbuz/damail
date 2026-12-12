@@ -17,7 +17,7 @@ import { CATEGORIES, prompt } from './catalog.js';
 import { isIgnoredSql } from './contacts.js';
 import { enqueue, registerJob } from './jobs.js';
 import type { Scope } from './mail.js';
-import { currentUserId, tenantScope, accountScopeSql } from './tenancy.js';
+import { currentUserId, tenantScope, accountScopeSql, threadAccountSql, forOperation } from './tenancy.js';
 
 export const LABEL_LIMIT = 50;
 export const LABEL_NAME_MAX = 20;
@@ -84,8 +84,7 @@ const duplicate = (n: string) => new ActionError(L(`已经有叫「${n}」的标
 const NOT_TRASH = sql`coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk')`;
 
 function scopeSql(scope: Scope, column: string) {
-  if (scope.system) return sql``;
-  return scope.accountIds.length ? sql`AND ${sql.raw(column)} = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`;
+  return sql`AND ${threadAccountSql(sql.raw(column), scope)}`;
 }
 
 // ---- 标签本身 ----
@@ -99,8 +98,7 @@ export async function listLabels(scope: Scope) {
       FROM message_labels ml
       JOIN messages m ON m.id = ml.message_id
       JOIN folders f ON f.id = m.folder_id
-      JOIN accounts a ON a.id = m.account_id AND a.user_id = ${currentUserId()}
-      JOIN labels l ON l.id = ml.label_id AND l.user_id = a.user_id
+      JOIN labels l ON l.id = ml.label_id AND l.user_id = ${currentUserId()}
       WHERE NOT ml.removed AND ${NOT_TRASH} ${scopeSql(scope, 'm.account_id')}
       GROUP BY ml.label_id
     `),
@@ -192,9 +190,8 @@ export async function labelsForMessages(messageIds: number[]): Promise<Map<numbe
     .from(messageLabels)
     .innerJoin(labels, eq(labels.id, messageLabels.labelId))
     .innerJoin(messages, eq(messages.id, messageLabels.messageId))
-    .innerJoin(accounts, eq(accounts.id, messages.accountId))
     .where(and(inArray(messageLabels.messageId, messageIds), eq(messageLabels.removed, false),
-      eq(labels.userId, accounts.userId), eq(accounts.userId, currentUserId()), accountScopeSql(sql`${messages.accountId}`)))
+      eq(labels.userId, currentUserId()), threadAccountSql(sql`${messages.accountId}`, tenantScope())))
     .orderBy(asc(labels.id));
   for (const { messageId, ...l } of rows) out.set(messageId, [...(out.get(messageId) ?? []), brief(l)]);
   return out;
@@ -209,8 +206,7 @@ export async function labelsForThreads(threadIds: string[], scope: Scope): Promi
     FROM message_labels ml
     JOIN labels l ON l.id = ml.label_id
     JOIN messages m ON m.id = ml.message_id
-    JOIN accounts a ON a.id = m.account_id AND a.user_id = l.user_id AND a.user_id = ${currentUserId()}
-    WHERE NOT ml.removed AND m.thread_id = ANY(${sql.param(threadIds)}::text[]) ${scopeSql(scope, 'm.account_id')}
+    WHERE l.user_id = ${currentUserId()} AND NOT ml.removed AND m.thread_id = ANY(${sql.param(threadIds)}::text[]) ${scopeSql(scope, 'm.account_id')}
     ORDER BY m.thread_id, l.id
   `);
   for (const { thread_id, ...l } of rows.rows) out.set(thread_id, [...(out.get(thread_id) ?? []), brief(l)]);
@@ -234,7 +230,7 @@ export async function messageLabelIds(messageId: number) {
 async function lockLabelTargets(tx: Tx, scope: Scope, target: { ids: number[] } | { threads: string[] }) {
   return tx.select({ id: messages.id, threadId: messages.threadId }).from(messages)
     .innerJoin(accounts, eq(accounts.id, messages.accountId))
-    .where(and(eq(accounts.userId, currentUserId()), accountScopeSql(sql`${messages.accountId}`, scope),
+    .where(and(threadAccountSql(sql`${messages.accountId}`, forOperation(scope, 'organize')),
       'ids' in target ? inArray(messages.id, target.ids) : inArray(messages.threadId, target.threads)))
     .orderBy(accounts.id).for('share', { of: accounts });
 }

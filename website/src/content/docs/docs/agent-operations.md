@@ -170,7 +170,7 @@ Pre-bind only disabled members or new accounts with no sign-ins or mailboxes. On
 
 ## Offboard a member
 
-Follow **Disable → Transfer → Delete (optional)**. Disabling ends the member’s sessions and prevents administrators from silently taking over an active mailbox. Handovers between active members are planned through [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
+Follow **Disable → Transfer → Delete (optional)**. Disabling ends the member’s sessions and prevents administrators from silently taking over an active mailbox. For active members, the owner can [delegate access](/docs/teams/#sharing-and-delegation) while retaining ownership.
 
 Verify the departing member, business mailbox list and active recipients. Review pending approvals and scheduled sends. Back up data according to retention requirements.
 

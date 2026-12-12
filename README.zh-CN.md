@@ -63,7 +63,7 @@ curl -fsSL https://damail.app/install.sh | DAMAIL_PUBLIC_URL=https://mail.exampl
 
 ## 团队与多用户
 
-一个 DaMail 实例，每位员工使用自己的账户。邮箱和个人数据相互隔离，其他管理员也看不到成员的邮件。
+每位员工独立登录同一个 DaMail 实例。邮箱默认私有，持有人可按成员委派读取、整理、草稿审阅和发信权限。管理员没有额外的邮件访问权。
 
 **单人使用无需新增配置。** 升级时现有数据会自动归属首个管理员。保留原有 `MASTER_KEY`，现有登录、API Key 和 OAuth 授权继续有效。
 
@@ -87,7 +87,7 @@ curl -fsSL https://damail.app/install.sh | DAMAIL_PUBLIC_URL=https://mail.exampl
 
 ## 接入 AI Agent
 
-在多用户实例中，每位成员用自己的账户创建 API Key 或授权 OAuth。Agent 只能在获准范围内访问该成员自己的邮箱。
+在多用户实例中，每位成员用自己的账户创建 API Key 或授权 OAuth。共享邮箱需逐个选定，Agent 的操作同时受凭证范围和当前委派权限限制。
 
 1. 在 DaMail 的「设置 → API Key」创建一个 Key。
 2. 选择它的权限（`read`、`organize`、`draft`、`send`、`automation`）和可访问的邮箱。

@@ -282,3 +282,17 @@ test('0029 全局邮箱顺序升级后保持不变，下次保存写入个人设
   assert.deepEqual(await order(), [1, 2]);
   assert.deepEqual((await database.pool.query("SELECT value FROM settings WHERE key = 'account-order:1'")).rows[0].value.ids, [2, 1]);
 });
+
+test('0035 升级保留邮箱与草稿，默认无共享和外发审计，重复执行不扩大权限', async () => {
+  await legacy(true);
+  await migrateToVersion(35);
+  await database.runMigrations();
+  await database.runMigrations();
+  const { rows } = await database.pool.query(`
+    SELECT a.team_mailbox, a.user_id, d.body, d.delegated_sender_id, d.reviewed_by,
+      (SELECT count(*)::int FROM account_grants) AS grants,
+      (SELECT count(*)::int FROM outbound_audit) AS records
+    FROM accounts a JOIN drafts d ON d.account_id = a.id WHERE d.subject = 'Old draft'`);
+  assert.deepEqual(rows, [{ team_mailbox: false, user_id: 1, body: 'Draft content', delegated_sender_id: null, reviewed_by: null, grants: 0, records: 0 }]);
+  assert.equal(await (await import('../src/services/outbound-audit.js')).outboundEnabled(), false);
+});

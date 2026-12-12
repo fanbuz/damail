@@ -10,6 +10,7 @@ import { invalidateAccounts } from '../services/tenancy.js';
 import { removeAccountRaw } from '../services/raw-gc.js';
 import { removeDraftFiles } from '../services/drafts.js';
 import { removeSenderIcons } from '../services/sender-icons.js';
+import { clearSharing } from '../services/sharing.js';
 import { ssoRevokedSubjects, userIdentities } from './schema.js';
 import { sha256 } from '../lib/crypto.js';
 import { transferAccounts } from '../services/account-transfer.js';
@@ -44,13 +45,16 @@ export async function reconcileMemberSync(userId: number) {
 }
 
 /** 调用方持有成员变更锁并完成角色与最后管理员检查。 */
-export async function setMemberAccess(tx: Tx, id: number, change: { disabled?: boolean; role?: 'admin' | 'member' }) {
+export async function setMemberAccess(tx: Tx, id: number, change: { disabled?: boolean; role?: 'admin' | 'member' }, actor = 'system') {
   const [updated] = await tx.update(users).set({
     role: change.role,
     disabledAt: change.disabled === undefined ? undefined : change.disabled ? new Date() : null,
     sessionEpoch: change.disabled ? sql`${users.sessionEpoch} + 1` : undefined,
   }).where(eq(users.id, id)).returning();
-  if (change.disabled) await revokeMemberCredentials(tx, id, 'user_disabled');
+  if (change.disabled) {
+    await clearSharing(tx, actor, { member: id });
+    await revokeMemberCredentials(tx, id, 'user_disabled');
+  }
   return updated!;
 }
 
@@ -62,6 +66,7 @@ export async function removeMemberInTransaction(tx: Tx, id: number, actor: strin
   await tx.execute(sql`SELECT 1 FROM users WHERE id = ${id} FOR UPDATE`);
   const owned = (await tx.execute<{ id: number; email: string }>(sql`SELECT id, email FROM accounts WHERE user_id = ${id} ORDER BY id FOR UPDATE`)).rows;
   if (owned.length && !choice) return { blocked: owned };
+  await clearSharing(tx, actor, { member: id });
   const transfers = choice && 'transferAccountsTo' in choice
     ? await transferAccounts(tx, owned, id, choice.transferAccountsTo, actor) : [];
   const attachments = await tx.select({ id: drafts.id }).from(drafts).innerJoin(accounts, eq(accounts.id, drafts.accountId)).where(eq(accounts.userId, id));

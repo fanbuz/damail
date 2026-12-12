@@ -287,7 +287,7 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
 
   const folderOptions = useMemo(
     () =>
-      (accounts.data ?? []).map((a) => ({
+      (accounts.data ?? []).filter(a => !a.permissions).map((a) => ({
         label: a.name,
         title: a.email,
         options: sortFolders((folders.data ?? []).filter((f) => f.accountId === a.id)).map((f) => ({ value: f.id, label: folderLabel(f) })),

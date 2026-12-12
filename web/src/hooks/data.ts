@@ -108,7 +108,7 @@ export function useLiveEvents(userId: number) {
     };
 
     const stop = openLiveSession(userId, desktop, (es, signal, reconnect) => {
-      if (switched || reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft', 'labels', 'rules'));
+      if (switched || reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft', 'labels', 'rules', 'security-events'));
       es.addEventListener('messages.new', (e) => {
         schedule('threads', 'thread', 'accounts', 'folders', 'stats');
         onInbox(signal, (e as MessageEvent).data);

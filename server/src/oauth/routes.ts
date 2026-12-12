@@ -12,9 +12,11 @@ import { clearSession, issueSession, lockVerifiedSession, passwordChangeRequired
 import { revokeGrant } from './adapter.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { accounts, mcpAuthorizations, users } from '../db/schema.js';
+import { mcpAuthorizations, users } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
 import { verifyPassword } from '../lib/crypto.js';
+import { selectableMailboxes } from '../services/tenancy.js';
+import { userLock } from '../services/member-lock.js';
 import { accountOrder } from '../services/account-order.js';
 import { delegateToProvider, getOAuthProvider, isConfiguredResource, OAUTH_ROUTES } from './provider.js';
 import { consentPage, errorPage, loginPage, PAGE_CSP, type ClientInfo } from './pages.js';
@@ -130,7 +132,7 @@ async function renderInteraction(p: Provider, c: C, details: Details, error?: st
   const user = uid ? await db.query.users.findFirst({ where: eq(users.id, uid), columns: { id: true, username: true } }) : undefined;
   if (!user) return html(c, loginPage({ uid: details.uid, csrf, client, error, username }));
   const { scopes } = requestedScopes(details);
-  const rows = await db.select({ id: accounts.id, name: accounts.name, email: accounts.email }).from(accounts).where(eq(accounts.userId, uid ?? -1)).orderBy(accounts.id);
+  const rows = await selectableMailboxes(db, user.id);
   const { ordered: mailboxes } = await accountOrder(db, user.id, rows);
   return html(c, consentPage({ uid: details.uid, csrf, client, username: user.username, scopes, mailboxes, error, keep }));
 }
@@ -278,7 +280,7 @@ export const oauthRoutes = new Hono<Env>()
 
     let accountIds: number[] | null = null;
     if (form.mailboxes === 'selected') {
-      const existing = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.userId, userId));
+      const existing = await selectableMailboxes(db, userId);
       if ([...chosen].some((id) => !existing.some((a) => a.id === id))) return c.json({ error: 'invalid_account_ids' }, 400);
       accountIds = existing.map((a) => a.id).filter((id) => chosen.has(id));
       if (!accountIds.length) return renderInteraction(p, c, details, L('选择“指定邮箱”时，请至少勾选一个邮箱', 'When choosing "Selected mailboxes", select at least one mailbox'), undefined, keep);
@@ -296,7 +298,12 @@ export const oauthRoutes = new Hono<Env>()
       if (requested.offline) grant.addOIDCScope('offline_access');
       const grantId = await grant.save();
       const row = await db.transaction(async (tx) => {
+        await userLock(tx);
         if (!(await lockVerifiedSession(c, tx))) return undefined;
+        if (accountIds) {
+          const allowed = new Set((await selectableMailboxes(tx, userId)).map(a => a.id));
+          if (accountIds.some(id => !allowed.has(id))) return undefined;
+        }
         const [created] = await tx.insert(mcpAuthorizations)
           .values({ grantId, userId, clientId, clientName: client.clientName, resource: config.mcpOAuth.resource, scopes, accountIds })
           .returning({ id: mcpAuthorizations.id });

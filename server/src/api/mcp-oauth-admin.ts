@@ -3,7 +3,8 @@ import { Hono } from 'hono';
 import { requireAdmin, requireSession, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { accounts, mcpAuthorizations } from '../db/schema.js';
+import { selectableMailboxes } from '../services/tenancy.js';
+import { mcpAuthorizations } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
 import { revokeGrant } from '../oauth/adapter.js';
 import { resourceMetadataUrl } from '../oauth/resource.js';
@@ -64,7 +65,7 @@ export const mcpOAuthAdminRoutes = new Hono<AppEnv>()
       .where(and(eq(mcpAuthorizations.userId, c.var.auth.userId), or(isNull(mcpAuthorizations.revokedAt), gt(mcpAuthorizations.revokedAt, new Date(Date.now() - 30 * 86_400_000)))))
       .orderBy(desc(mcpAuthorizations.createdAt))
       .limit(200);
-    const names = new Map((await db.select({ id: accounts.id, email: accounts.email }).from(accounts).where(eq(accounts.userId, c.var.auth.userId))).map((a) => [a.id, a.email]));
+    const names = new Map((await selectableMailboxes(db, c.var.auth.userId)).map((a) => [a.id, a.email]));
     return c.json(
       rows.map((r) => ({
         id: r.id,

@@ -20,7 +20,9 @@ import { L } from '../i18n/index.js';
 import { pruneAnalysisScope } from '../services/analysis-scope.js';
 import { removeAccountRaw } from '../services/raw-gc.js';
 import { accountOrder, saveAccountOrder } from '../services/account-order.js';
-import { invalidateAccounts, accountScopeSql } from '../services/tenancy.js';
+import { clearSharing } from '../services/sharing.js';
+import { userLock } from '../services/member-lock.js';
+import { invalidateAccounts, accountScopeSql, selectableMailboxes } from '../services/tenancy.js';
 
 const sendAliasInput = z.object({
   email: z
@@ -31,6 +33,7 @@ const sendAliasInput = z.object({
 });
 
 const accountInput = z.object({
+  teamMailbox: z.boolean().optional(),
   name: z.string().trim().min(1).max(100),
   email: z
     .string()
@@ -66,7 +69,7 @@ const accountInput = z.object({
 
 const API_SCOPES = ['read', 'organize', 'draft', 'send', 'automation'] as const;
 
-const accountUpdate = accountInput.partial().extend({
+const accountUpdate = accountInput.omit({ teamMailbox: true }).partial().extend({
   // Zod 4 的 optional 字段仍会应用内层 default；PATCH 缺失字段必须保持原值。
   aliases: accountInput.shape.aliases.unwrap().optional(),
   provider: accountInput.shape.provider.unwrap().optional(),
@@ -265,6 +268,11 @@ export const adminRoutes = new Hono<AppEnv>()
     if (!existing) return c.json({ error: 'not found' }, 404);
     await syncEngine.stopAccount(id);
     const removed = await db.transaction(async (tx) => {
+      await userLock(tx);
+      const [owned] = await tx.select({ id: accounts.id }).from(accounts)
+        .where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId))).for('update');
+      if (!owned) return;
+      await clearSharing(tx, `user:${c.var.auth.userId}`, { accounts: [id] });
       const [row] = await tx.delete(accounts).where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId))).returning({ id: accounts.id });
       if (row) await pruneAnalysisScope(tx, c.var.auth.userId);
       return row;
@@ -390,10 +398,14 @@ export const adminRoutes = new Hono<AppEnv>()
       })
       .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json(badRequest(body.error), 400);
-    if (body.data.accountIds?.some((id) => !c.var.auth.scope.accountIds?.includes(id))) return c.json({ error: 'invalid_account_ids' }, 400);
     const key = generateApiKey();
     const row = await db.transaction(async (tx) => {
+      await userLock(tx);
       if (!(await lockVerifiedSession(c, tx))) return undefined;
+      if (body.data.accountIds) {
+        const allowed = new Set((await selectableMailboxes(tx, c.var.auth.userId)).map(a => a.id));
+        if (body.data.accountIds.some(id => !allowed.has(id))) return null;
+      }
       const [created] = await tx
         .insert(apiKeys)
         .values({
@@ -408,6 +420,7 @@ export const adminRoutes = new Hono<AppEnv>()
         .returning();
       return created;
     });
+    if (row === null) return c.json({ error: 'invalid_account_ids' }, 400);
     if (!row) return c.json({ error: 'unauthorized' }, 401);
     return c.json({ id: row.id, name: row.name, key }, 201);
   })

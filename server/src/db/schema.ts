@@ -46,7 +46,7 @@ export const users = pgTable('users', {
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 }, (t) => [check('users_role_check', sql`${t.role} IN ('admin', 'member')`), check('users_break_glass_admin_check', sql`NOT ${t.breakGlass} OR ${t.role} = 'admin'`)]);
 
-export type SecurityEvent = 'transfer_out' | 'transfer_in' | 'password_reset' | 'identity_bound' | 'identity_unbound' | 'disabled' | 'enabled';
+export type SecurityEvent = 'grant_added' | 'grant_changed' | 'grant_removed' | 'transfer_out' | 'transfer_in' | 'password_reset' | 'identity_bound' | 'identity_unbound' | 'disabled' | 'enabled';
 export const securityEvents = pgTable('security_events', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
   userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -148,6 +148,7 @@ export const proxies = pgTable('proxies', {
 });
 
 export const accounts = pgTable('accounts', {
+  teamMailbox: boolean().notNull().default(false),
   id: integer().primaryKey().generatedAlwaysAsIdentity(),
     userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
   name: text().notNull(),
@@ -326,6 +327,11 @@ export const drafts = pgTable(
     status: text().notNull().default('draft'),
     // web | api | mcp
     source: text().notNull().default('web'),
+    createdByUserId: integer().references(() => users.id, { onDelete: 'set null' }),
+    // 仅委派发送需要在投递时复核，普通用户的已排期邮件仍可随邮箱交接。
+    delegatedSenderId: integer(),
+    reviewedBy: integer().references(() => users.id, { onDelete: 'set null' }),
+    reviewedRevision: integer(),
     createdByKeyId: integer().references(() => apiKeys.id, { onDelete: 'set null' }),
     // 通过 MCP OAuth 授权创建的草稿只能由同一授权修改 / 发送
     createdByOauthId: integer().references(() => mcpAuthorizations.id, { onDelete: 'set null' }),
@@ -812,3 +818,37 @@ export const userSettings = pgTable('user_settings', {
 
 // 企业身份表独立维护，避免与邮箱数据模型耦合。
 export * from '../sso/schema.js';
+
+
+export const grantScopes = ['read', 'organize', 'draft', 'send'] as const;
+export type GrantScope = typeof grantScopes[number];
+
+export const accountGrants = pgTable('account_grants', {
+  accountId: integer().notNull().references(() => accounts.id, { onDelete: 'cascade' }),
+  userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  grantedBy: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  scopes: text().array().$type<GrantScope[]>().notNull(),
+  createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.accountId, t.userId] }),
+  index('grants_user').on(t.userId),
+  check('grant_not_self', sql`${t.userId} <> ${t.grantedBy}`),
+  check('grant_permissions', sql`${t.scopes} @> ARRAY['read'] AND ${t.scopes} <@ ARRAY['read','organize','draft','send']
+    AND (NOT ${t.scopes} @> ARRAY['send'] OR ${t.scopes} @> ARRAY['draft'])`),
+]);
+
+export const replyClaims = pgTable('reply_claims', {
+  messageId: bigint({ mode: 'number' }).primaryKey().references(() => messages.id, { onDelete: 'cascade' }),
+  userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  claimedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index('reply_claims_user').on(t.userId)]);
+
+// 独立存放成功投递的地址和主题，避免把个人操作日志或邮件内容开放给管理员。
+export const outboundAudit = pgTable('outbound_audit', {
+  id: bigint({ mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+  accountId: integer().notNull(),
+  sentAt: timestamp({ withTimezone: true }).notNull(),
+  sender: text().notNull(),
+  recipients: text().array().notNull(),
+  subject: text().notNull(),
+}, (t) => [index('outbound_audit_sent').on(t.sentAt)]);

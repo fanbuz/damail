@@ -19,6 +19,7 @@ import { withImapWriter } from '../sync/imap-writer.js';
 import { getProvider } from '../sync/providers.js';
 import { setFlags } from './actions.js';
 import { composeHtml, composeText, extractInlineImages, senderOf } from './drafts.js';
+import { recordOutbound } from './outbound-audit.js';
 import { emitDraftEvent } from './notify.js';
 import { createFollowUpForSent } from './followups.js';
 import { L } from '../i18n/index.js';
@@ -197,6 +198,11 @@ async function writeDelivery<T>(d: Draft, write: (tx: Tx) => Promise<T>) {
 async function deliver(d: Draft) {
   const account = await db.query.accounts.findFirst({ where: and(eq(accounts.id, d.accountId), eq(accounts.userId, currentUserId())) });
   if (!account) return finish(d, 'failed', L('账户不存在', 'Account not found'));
+  if (d.delegatedSenderId && !(await db.execute(sql`
+    SELECT 1 FROM account_grants g JOIN users u ON u.id = g.user_id AND u.disabled_at IS NULL
+    WHERE g.account_id = ${account.id} AND g.granted_by = ${account.userId}
+      AND g.user_id = ${d.delegatedSenderId} AND 'send' = ANY(g.scopes)`)).rowCount)
+    return finish(d, 'failed', L('发信委派已撤销', 'Sending permission was revoked'));
   const graph = account.protocol === 'graph';
   if (!graph && !account.smtpHost) return finish(d, 'failed', L('该账户没有配置 SMTP 服务器', 'This account has no SMTP server configured'));
 
@@ -249,7 +255,7 @@ async function deliver(d: Draft) {
     }
   }
 
-  await finish(d, 'sent', null, String(mail.messageId));
+  await finish(d, 'sent', null, String(mail.messageId), senderOf(d, account).address);
   console.log(`[send] 草稿 ${d.id} 已通过 ${d.fromAddress ?? account.email} 发出`);
 
   // 以下为发出后的收尾工作，失败只记录，不影响「已发送」状态
@@ -288,12 +294,17 @@ function publish(d: Draft) {
   bus.publish({ type: 'drafts.updated', accountId: d.accountId, draftId: d.id, status: d.status });
 }
 
-async function finish(d: Draft, status: 'sent' | 'failed', error: string | null, sentMessageId?: string) {
-  const [row] = await writeDelivery(d, (tx) => tx
-    .update(drafts)
-    .set({ status, error, sentMessageId, sentAt: status === 'sent' ? new Date() : null, updatedAt: new Date() })
-    .where(eq(drafts.id, d.id))
-    .returning());
+async function finish(d: Draft, status: 'sent' | 'failed', error: string | null, sentMessageId?: string, sender?: string) {
+  const row = await writeDelivery(d, async tx => {
+    const [updated] = await tx.update(drafts)
+      .set({ status, error, sentMessageId, sentAt: status === 'sent' ? new Date() : null, updatedAt: new Date() })
+      .where(eq(drafts.id, d.id)).returning();
+    // 邮件服务商已确认收件。审计写入失败时保留投递结果，避免误报失败造成重复发信。
+    if (updated && sender) await tx.transaction(inner => recordOutbound(inner, updated, sender)).catch(() => {
+      console.error(`[send] 草稿 ${d.id} 已投递，外发审计写入失败`);
+    });
+    return updated;
+  });
   if (!row) return;
   audit('system', `draft.${status}`, { accountId: d.accountId, target: `draft:${d.id}`, detail: error ? { error } : undefined });
   publish(row);

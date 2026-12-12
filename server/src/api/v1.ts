@@ -26,6 +26,7 @@ import {
   listDrafts,
   queueDraft,
   rejectDraft,
+  reviewDraft,
   removeAttachment,
   submitDraft,
   updateDraft,
@@ -138,14 +139,14 @@ function contentDisposition(kind: 'inline' | 'attachment', filename: string) {
 const INLINE_SAFE = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/plain)$/i;
 
 export const v1Routes = new Hono<AppEnv>()
-  .use(requireAuth('read'))
+  .use(requireAuth('read', { shared: true }))
   .route('/ignored-senders', ignoreListRoutes)
   .get('/accounts', async (c) => {
     const { scope, kind, userId } = c.var.auth;
     return c.json(await listAccountsWithStats(scope, kind === 'session' ? userId : undefined));
   })
   .get('/folders', async (c) => c.json(await listFolders(c.var.auth.scope, num(c.req.query('account')))))
-  .get('/stats', async (c) => c.json(await getStats(c.var.auth.scope)))
+  .get('/stats', async (c) => c.json(await getStats(c.var.auth.scope, c.var.auth)))
   .get('/threads', async (c) => {
     const view = c.req.query('view') as View | undefined;
     return c.json(
@@ -206,6 +207,7 @@ export const v1Routes = new Hono<AppEnv>()
   .post('/messages/:id/reanalyze', requireScope('organize'), async (c) => {
     const msg = await getMessage(c.var.auth.scope, Number(c.req.param('id')));
     if (!msg) return c.json({ error: 'not found' }, 404);
+    if (c.var.auth.scope.delegated?.[msg.accountId]) throw new ActionError('not found', 404);
     if (!(await getAiConfig()).enabled) throw new ActionError(L('AI 没有启用，先在「智能 → 模型」里配置', 'AI is off; set it up under AI → Models first'));
     if (await isIgnoredSender(msg.from.address)) {
       throw new ActionError(L('发件人在忽略名单里，不会送给 AI 分析', 'The sender is on the ignore list and is never sent to AI'));
@@ -410,7 +412,11 @@ export const v1Routes = new Hono<AppEnv>()
     c.json(await queueDraft(c.var.auth, Number(c.req.param('id')), sendOptions.parse(await body(c)))),
   )
   .post('/drafts/:id/cancel', requireScope('draft'), async (c) => c.json(await cancelDraft(c.var.auth, Number(c.req.param('id')))))
-  .post('/drafts/:id/reject', async (c) => {
+  .post('/drafts/:id/review', requireScope('draft'), async c => {
+    const { revision } = z.object({ revision: z.number().int().nonnegative() }).parse(await body(c));
+    return c.json(await reviewDraft(c.var.auth, Number(c.req.param('id')), revision));
+  })
+  .post('/drafts/:id/reject', requireScope('draft'), async (c) => {
     if (c.var.auth.kind !== 'session') throw new ActionError(L('只能在网页上审批', 'Can only be approved on the web'), 403);
     const { reason } = z.object({ reason: z.string().max(500).optional() }).parse(await body(c));
     return c.json(await rejectDraft(c.var.auth, Number(c.req.param('id')), reason));
@@ -466,7 +472,10 @@ export const v1Routes = new Hono<AppEnv>()
             const current = index === 0 ? fresh : await revalidateEventScope(c);
             if (!current || closed || stream.aborted) return;
             if (!inScope(current, ev.accountId)) continue;
-            if (ev.type === 'messages.new' || ev.type === 'messages.updated') {
+            if (current.delegated?.[ev.accountId]) {
+              if (ev.type === 'account.status') continue;
+              if (ev.type === 'drafts.updated' && !await getDraft({ ...c.var.auth, scope: current }, ev.draftId)) continue;
+            } else if (ev.type === 'messages.new' || ev.type === 'messages.updated') {
               // 过户事务可能已经提交，但跨进程的缓存失效通知还没有到达。
               const owned = await db.query.accounts.findFirst({
                 where: and(eq(accounts.id, ev.accountId), eq(accounts.userId, userId)), columns: { id: true },

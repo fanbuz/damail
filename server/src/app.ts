@@ -11,6 +11,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { logger } from 'hono/logger';
 import { secureHeaders } from 'hono/secure-headers';
 import { ZodError } from 'zod';
+import { sharingRoutes } from './api/sharing.js';
 import { adminRoutes } from './api/admin.js';
 import { userRoutes } from './api/users.js';
 import { authRoutes } from './api/auth.js';
@@ -79,6 +80,7 @@ export function createApp() {
   app.route('/api/admin/sso', ssoAdminRoutes);
   app.route('/scim/v2', scimRoutes);
   app.route('/api/auth', authRoutes);
+  app.route('/api/sharing', sharingRoutes);
   app.route('/api/admin', userRoutes);
   app.route('/api/admin', adminRoutes);
   app.route('/api/admin', automationAdminRoutes);

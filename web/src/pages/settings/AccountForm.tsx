@@ -12,6 +12,7 @@ import { OAUTH_META, OAUTH_PROVIDERS, oauthProviderOf, startOAuth, useOAuthConfi
 import { t } from '../../i18n';
 
 type Values = {
+  teamMailbox?: boolean;
   name: string;
   email: string;
   displayName?: string;
@@ -466,6 +467,9 @@ export function AccountForm({ open, account, onClose, isAdmin }: { open: boolean
             </Form.Item>
           </div>
 
+          {!account && <Form.Item name="teamMailbox" valuePropName="checked" extra={t.sharing.teamHint}>
+            <Checkbox>{t.sharing.team}</Checkbox>
+          </Form.Item>}
           <Form.Item label={t.accountForm.aliases} tooltip={tip(t.accountForm.aliasesTip)} extra={t.accountForm.aliasesHint}>
             <Form.List name="aliases">
               {(fields, { add, remove }) => (

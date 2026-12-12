@@ -16,7 +16,11 @@ export type UpdateStatus = { enabled: boolean; repo: string; latest: LatestRelea
 
 export type SendAlias = { email: string; name?: string };
 
+export type GrantScope = 'read' | 'organize' | 'draft' | 'send';
 export type AccountSummary = {
+  teamMailbox?: boolean;
+  sharedByMe?: boolean;
+  permissions?: GrantScope[];
   defaultSender?: boolean;
   id: number;
   name: string;
@@ -34,6 +38,7 @@ export type AccountSummary = {
 };
 
 export type Account = {
+  teamMailbox?: boolean;
   id: number;
   name: string;
   email: string;
@@ -255,6 +260,7 @@ export type MessageSecurity = {
 };
 
 export type MessageDetail = {
+  claim?: { userId: number; username: string; claimedAt: string } | null;
   id: number;
   threadId: string;
   accountId: number;
@@ -407,6 +413,9 @@ export type DraftStatus = 'draft' | 'pending' | 'queued' | 'sending' | 'sent' | 
 export type DraftAttachment = { path: string; filename: string; contentType: string; size: number };
 
 export type Draft = {
+  createdByUserId?: number | null;
+  reviewedBy?: number | null;
+  reviewedRevision?: number | null;
   id: number;
   accountId: number;
   fromAddress: string | null;
@@ -442,6 +451,9 @@ export type DraftSummary = Pick<
   Draft,
   | 'id'
   | 'accountId'
+  | 'reviewedBy'
+  | 'reviewedRevision'
+  | 'revision'
   | 'fromAddress'
   | 'mode'
   | 'sourceMessageId'

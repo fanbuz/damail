@@ -6,6 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { forOperation } from '../services/tenancy.js';
 import { actorOf, requireAuth, type AppEnv, type AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
@@ -424,7 +425,7 @@ export function createMcpServer(auth: AuthContext) {
       description: L('各账户同步状态、未读数和今日收件数，未读、星标、已发送、等回复、草稿等视图的数量，以及各 AI 分类的总数和未读数。', 'Sync status, unread counts and today\'s received count per account; counts for views like unread, starred, sent, awaiting reply and drafts; and totals and unread counts per AI category.'),
       annotations: readOnly,
     },
-    async () => json(await getStats(scope)),
+    async () => json(await getStats(scope, auth)),
   );
 
   server.registerTool(
@@ -582,10 +583,11 @@ export function createMcpServer(auth: AuthContext) {
     },
   );
 
-  if (visible.includes('draft')) registerDraftTools(server, auth, visible);
-  if (visible.includes('organize')) registerOrganizeTools(server, auth);
-  if (visible.includes('automation')) registerAutomationTools(server, auth);
-  if (visible.includes('send')) registerUnsubscribeTool(server, auth);
+  const scoped = (permission: string) => ({ ...auth, scope: forOperation(auth.scope, permission) });
+  if (visible.includes('draft')) registerDraftTools(server, scoped('draft'), visible);
+  if (visible.includes('organize')) registerOrganizeTools(server, scoped('organize'));
+  if (visible.includes('automation')) registerAutomationTools(server, scoped('automation'));
+  if (visible.includes('send')) registerUnsubscribeTool(server, scoped('send'));
   return server;
 }
 
@@ -1071,7 +1073,7 @@ async function missingToolScopes(req: Request, auth: AuthContext): Promise<OAuth
 }
 
 /** 无状态 Streamable HTTP：每个请求独立创建 server + transport */
-export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: true })).all('/', async (c) => {
+export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: true, shared: true })).all('/', async (c) => {
   const auth = c.var.auth;
   if (auth.kind === 'oauth' && config.mcpOAuth.scopeChallenge === 'http') {
     const missing = await missingToolScopes(c.req.raw, auth);

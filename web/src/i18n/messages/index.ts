@@ -32,6 +32,7 @@ import proxies from './proxies';
 import reader from './reader';
 import reports from './reports';
 import rules from './rules';
+import sharing from './sharing';
 import securityEvents from './securityEvents';
 import security from './security';
 import threads from './threads';
@@ -73,6 +74,7 @@ const NAMESPACES = {
   reader,
   reports,
   rules,
+  sharing,
   securityEvents,
   security,
   threads,

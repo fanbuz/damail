@@ -63,7 +63,7 @@ The [quick start guide](https://damail.app/docs/quick-start/) covers installer o
 
 ## Teams & multiple users
 
-Run one DaMail instance with an account for each person. Mailboxes and personal data are isolated, even from other administrators.
+Run one DaMail instance with an account for each person. Mailboxes are private by default. Owners can delegate reading, organizing, drafting and review, or sending to individual members. The administrator role grants no additional mail access.
 
 **Single-user installs need no new configuration.** The upgrade assigns existing data to the first administrator automatically. With the existing `MASTER_KEY`, sign-in, API keys and OAuth grants continue to work.
 
@@ -87,7 +87,7 @@ The server operator must be trusted. Mailbox credentials share one instance-wide
 
 ## Connect an AI agent
 
-On a shared instance, each member creates API keys or grants OAuth access from their own account. The agent can only access that member’s mailboxes within the granted scope.
+On a shared instance, each member creates API keys or grants OAuth access from their own account. Select shared mailboxes explicitly. Agents can only perform actions allowed by both the credential and the current mailbox grant.
 
 1. In DaMail, go to **Settings → API keys** and create a key.
 2. Choose its permissions (`read`, `organize`, `draft`, `send`, `automation`) and the mailboxes it can use.

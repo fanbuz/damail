@@ -74,7 +74,7 @@ async function updateUser(token: ScimPrincipal, id: number, body: unknown, patch
     await tx.update(scimUsers).set({ externalId: input.externalId ?? null, name: input.name, emails: input.emails, updatedAt: new Date() }).where(eq(scimUsers.id, profile.id));
     await applySubject(tx, token, id, input, user.role);
     if (!changed) return;
-    const updated = await setMemberAccess(tx, id, { disabled: !input.active });
+    const updated = await setMemberAccess(tx, id, { disabled: !input.active }, `scim:${token.id}`);
     await recordSecurityEvent(tx, id, `scim:${token.id}`, input.active ? 'enabled' : 'disabled');
     return updated;
   });
@@ -154,7 +154,7 @@ export const scimRoutes = new Hono<ScimEnv>()
         return { removed: result.removed };
       }
       if (user.disabledAt) return { disabled: user };
-      const disabled = await setMemberAccess(tx, id, { disabled: true });
+      const disabled = await setMemberAccess(tx, id, { disabled: true }, `scim:${c.var.scim.id}`);
       await recordSecurityEvent(tx, id, `scim:${c.var.scim.id}`, 'disabled');
       return { disabled };
     });

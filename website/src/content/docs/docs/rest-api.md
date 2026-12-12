@@ -41,9 +41,23 @@ Message details, attachments and raw `.eml` downloads fetch and cache the comple
 | PATCH / DELETE | `/api/v1/drafts/:id` | Update / delete a draft (draft) |
 | POST / DELETE | `/api/v1/drafts/:id/attachments[/:index]` | Upload (multipart field `file`) / remove an attachment (draft) |
 | POST | `/api/v1/drafts/:id/submit` | Submit for approval (draft) |
-| POST | `/api/v1/drafts/:id/send` | Queue for sending `{delaySec?, sendAt?}` (send) |
+| POST | `/api/v1/drafts/:id/send` | Queue for sending `{delaySec?, sendAt?, revision?}` (send). Web approval requires the current revision |
 | POST | `/api/v1/drafts/:id/cancel` | Cancel sending (draft) |
 | POST | `/api/v1/drafts/:id/reject` | Reject pending mail (web session only) |
+
+## Sharing and delegation
+
+These endpoints require a web session. Include `X-DaMail: 1` on writes. Set `teamMailbox: true` when creating a team mailbox. Only its owner manages access. `GET /api/v1/accounts` includes `permissions` on delegated mailboxes.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/api/sharing/accounts/:id/grants` | List access grants as the owner |
+| PUT | `/api/sharing/accounts/:id/grants` | Add or replace a grant, e.g. `{"username":"bob","scopes":["read","draft"]}`. Include `read` and optionally `organize`, `draft` or `send`. Sending requires `draft` |
+| DELETE | `/api/sharing/accounts/:id/grants/:userId` | Revoke access and remove this mailbox from the member’s credentials |
+| PUT / DELETE | `/api/sharing/messages/:id/claim` | Claim or release a reply. A duplicate claim returns 409 |
+| POST | `/api/v1/drafts/:id/review` | Pass `{"revision":3}` to review another author’s `pending` draft without sending. A stale revision returns 409 |
+| GET / PUT | `/api/sharing/outbound` | Any member can read the setting. Only administrators can write `{"enabled":true}` or `{"enabled":false}` |
+| GET | `/api/sharing/outbound/records?before=<id>` | Administrators only. Returns up to 50 `items` in descending ID order or 404 when auditing is off |
 
 ## Inbox rules
 
@@ -85,10 +99,10 @@ In requests, `accountIds` (MCP `account_ids`) accepts either `[]` or `null` for 
 
 Both endpoints require the member’s browser session. Administrators cannot select another user. Send `x-damail: 1` on writes.
 
-- `GET /api/auth/security-events` returns `{items}` in descending ID order, up to 50 entries. Use `unread=1` for unread entries and `before=<id>` for older entries. Each item contains `id`, `userId`, `createdAt`, `actor`, `event`, `email` and `readAt`. The email is null outside transfers. Unread entries have a null read time.
+- `GET /api/auth/security-events` returns `{items}` in descending ID order, up to 50 entries. Use `unread=1` for unread entries and `before=<id>` for older entries. Each item contains `id`, `userId`, `createdAt`, `actor`, `event`, `email` and `readAt`. Delegations and transfers include the mailbox address. Unread entries have a null read time.
 - `POST /api/auth/security-events/:id/read` marks one entry as read and returns `{ok:true}`. Missing or inaccessible entries return 404.
 
-Event types are `transfer_out`, `transfer_in`, `password_reset`, `identity_bound`, `identity_unbound`, `disabled` and `enabled`. The actor is the username at the time of the change, or `scim:<id>` or `cli` for automated operations.
+Event types are `grant_added`, `grant_changed`, `grant_removed`, `transfer_out`, `transfer_in`, `password_reset`, `identity_bound`, `identity_unbound`, `disabled` and `enabled`. The actor is the username at the time of the change, or `scim:<id>` or `cli` for automated operations.
 
 `POST /api/v1/messages/:id/reanalyze` updates copies only in mailboxes accessible both at submission and execution. Batch thread actions and rule reordering reject the entire request with 404 for any inaccessible ID. Looking up another member’s label references, writing a draft or reauthorizing a mailbox after losing ownership also returns 404.
 
@@ -130,7 +144,7 @@ Common errors are `403 admin_required` for member sessions, `403 password_change
 | POST | `/api/admin/sso/tokens` | Admin session | `{name, providerId}` | `201 ScimToken` with one-time `token` | `404 provider_not_found` |
 | DELETE | `/api/admin/sso/tokens/:id` | Admin session | — | `200 {ok:true}` | `404 token_not_found` |
 
-For offboarding, first send `PATCH /api/admin/users/:id` with `{"disabled":true}`. This ends the member’s sessions and prevents an administrator from silently taking over an active mailbox. Both single transfers and deletion with `transferAccountsTo` check the owner’s status inside the transaction. An active or re-enabled owner causes `409 {"error":"source_member_active"}`. A single transfer leaves the previous owner disabled. Handovers between active members are planned through [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
+For offboarding, first send `PATCH /api/admin/users/:id` with `{"disabled":true}`. This ends the member’s sessions and prevents an administrator from silently taking over an active mailbox. Both single transfers and deletion with `transferAccountsTo` check the owner’s status inside the transaction. An active or re-enabled owner causes `409 {"error":"source_member_active"}`. A single transfer leaves the previous owner disabled. For active members, the owner can [delegate access](/docs/teams/#sharing-and-delegation) while retaining ownership.
 
 Listing and transfer return mailbox metadata only. The recipient must exist, be active and differ from the current owner. If a member owns mailboxes and the request lacks a single valid choice, deletion returns `409 {"error":"member_has_accounts","accounts":[{"id":7,"email":"sales@example.com"}]}`. Review the list, then send `{"transferAccountsTo":3}` to transfer all mailboxes and delete the member in one transaction, or `{"deleteAccounts":true}` to permanently delete the member and all their mail. Permanent deletion is also available for active members. See [Offboarding and mailbox transfers](/docs/teams/#offboarding-and-mailbox-transfers).
 

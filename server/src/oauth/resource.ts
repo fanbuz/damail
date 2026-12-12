@@ -90,7 +90,7 @@ export async function resolveOAuthToken(token: string): Promise<AuthContext | nu
     userId: authz.userId,
     role: user.role,
     scopes: internalScopes(scopes),
-    scope: await resolveScope(authz.userId, authz.accountIds),
+    scope: await resolveScope(authz.userId, authz.accountIds, authz.accountIds !== null),
     oauth: { authorizationId: authz.id, clientId, scopes },
   };
 }
