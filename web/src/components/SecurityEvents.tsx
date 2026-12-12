@@ -48,6 +48,7 @@ export function SecurityEvents({ userId, history = false }: { userId: number; hi
     </Flex>)}
     {query.hasNextPage && <Button loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{text.more}</Button>}
   </Flex>;
+  if (history && !items.length && !error) return null;
   if (history) return <><Typography.Title level={5}>{text.title}</Typography.Title>{list}</>;
   return <Modal open={newest > dismissed} title={text.unread} footer={null} onCancel={() => setDismissed(newest)}>{list}</Modal>;
 }

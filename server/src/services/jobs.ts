@@ -2,7 +2,8 @@ import { and, eq, lt, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, channels, jobs, messages, users } from '../db/schema.js';
 import { L } from '../i18n/index.js';
-import { maybeUserId, withUser } from './tenancy.js';
+import { lockGrantedAccounts, type MailboxGrant } from './mailbox-access.js';
+import { maybeUserId, tenantScope, withTenant, withUser } from './tenancy.js';
 
 type Handler = (payload: Record<string, unknown>, ctx: { attempt: number; lastAttempt: boolean }) => Promise<Record<string, unknown> | void>;
 
@@ -16,6 +17,10 @@ export function registerJob(type: string, run: Handler, maxAttempts = 3) {
 }
 
 export async function enqueue(type: string, payload: Record<string, unknown>, delayMs = 0) {
+  // 手动分析固定发起者和当时的具体范围，不能像自动同步任务一样随邮箱移交。
+  if (type === 'process_message' && payload.analyzeOnly && !payload.grant && maybeUserId()) {
+    payload = { ...payload, grant: { userId: maybeUserId(), accountIds: tenantScope().accountIds ?? [] } };
+  }
   const userId = await jobOwner(payload) ?? maybeUserId();
   await db.insert(jobs).values({ type, payload: { ...payload, ...(userId ? { userId } : {}) }, runAt: new Date(Date.now() + delayMs) });
   wake();
@@ -43,9 +48,13 @@ async function runOne(job: typeof jobs.$inferSelect) {
   try {
     if (!handler) throw new Error(L(`未知任务类型 ${job.type}`, `Unknown job type ${job.type}`));
     const userId = await jobOwner(job.payload);
-    const executed = userId ? await withUser(userId, async () => ({
-      result: await handler.run(job.payload, { attempt: job.attempts, lastAttempt: job.attempts >= handler.maxAttempts }),
-    })) : undefined;
+    const executed = userId ? await withUser(userId, async () => {
+      const run = () => handler.run(job.payload, { attempt: job.attempts, lastAttempt: job.attempts >= handler.maxAttempts });
+      const grant = job.payload.grant as MailboxGrant | undefined;
+      if (!grant) return { result: await run() };
+      const accountIds = await db.transaction((tx) => lockGrantedAccounts(tx, grant, tenantScope().accountIds ?? [], 'organize'));
+      return { result: await withTenant({ userId, accountIds }, run) };
+    }) : undefined;
     if (!executed && userId && await db.query.users.findFirst({ where: eq(users.id, userId), columns: { id: true } }))
       throw new DeferredError('user_disabled');
     const result = executed ? executed.result ?? null : { skipped: 'owner_deleted' };
@@ -109,6 +118,7 @@ export function stopJobs() {
 
 /** 关联资源是最终依据，不能信任旧任务里可能已过期的用户或邮箱范围。 */
 async function jobOwner(payload: Record<string, unknown>): Promise<number | undefined> {
+  if (payload.grant) return (payload.grant as MailboxGrant).userId;
   if (payload.messageId) {
     const m = await db.query.messages.findFirst({ where: eq(messages.id, Number(payload.messageId)), columns: { accountId: true } });
     if (!m) return undefined;

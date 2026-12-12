@@ -24,7 +24,7 @@ const claim = z.string().trim().min(1).max(200);
 const providerInput = z.object({
   slug: z.string().regex(/^[a-z][a-z0-9-]{0,47}$/).refine((v) => !['providers', 'policy', 'identities', 'logout'].includes(v)),
   name: z.string().trim().min(1).max(100), type: z.literal('oidc').default('oidc'),
-  issuer: z.string().url().max(2000).refine((v) => { try { const u = assertIdpUrl(v); return !u.search; } catch { return false; } }, 'invalid_idp_url'),
+  issuer: z.string().url('invalid_idp_url').max(2000).refine((v) => { try { const u = assertIdpUrl(v); return !u.search; } catch { return false; } }, 'invalid_idp_url'),
   clientId: z.string().trim().min(1).max(1000), clientSecret: z.string().max(8000).optional(),
   scopes: z.string().trim().max(1000).default('openid profile email').refine((v) => v.split(/\s+/).includes('openid'), 'openid_scope_required'),
   claims: z.object({ username: claim, email: claim, name: claim, groups: claim }).default({ username: 'preferred_username', email: 'email', name: 'name', groups: 'groups' }),

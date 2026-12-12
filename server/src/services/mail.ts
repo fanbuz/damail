@@ -113,7 +113,7 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   }
   // 标签按名字匹配（任意一种语言的名称，不区分大小写）；多个 label: 表示都要有
   const hasLabel = (name: string) =>
-    sql`EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ${messages.id} AND NOT ml.removed AND EXISTS (SELECT 1 FROM jsonb_each(l.i18n) e WHERE lower(e.value->>'name') = lower(${name})))`;
+    sql`EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id JOIN accounts a ON a.id = ${messages.accountId} AND a.user_id = l.user_id WHERE ml.message_id = ${messages.id} AND NOT ml.removed AND EXISTS (SELECT 1 FROM jsonb_each(l.i18n) e WHERE lower(e.value->>'name') = lower(${name})))`;
   for (const v of q.label) conds.push(hasLabel(v));
   for (const v of q.notLabel) conds.push(sql`NOT ${hasLabel(v)}`);
   if (q.needsReply !== undefined)
@@ -707,6 +707,7 @@ export async function getStats(scope: Scope) {
         await db.execute<{ label_id: number; total: number; unread: number }>(sql`
           SELECT ml.label_id, count(*)::int AS total, (count(*) FILTER (WHERE NOT m.seen))::int AS unread
           FROM message_labels ml JOIN messages m ON m.id = ml.message_id JOIN folders f ON f.id = m.folder_id
+          JOIN accounts a ON a.id = m.account_id JOIN labels l ON l.id = ml.label_id AND l.user_id = a.user_id
           WHERE NOT ml.removed AND m.account_id = ANY(${sql.param(ids)}::int[]) AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk')
           GROUP BY ml.label_id
         `)

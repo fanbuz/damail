@@ -369,7 +369,6 @@ async function loadOwned(auth: AuthContext, id: number): Promise<Draft> {
   return d;
 }
 
-
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function lockDraftAccounts(tx: Tx, auth: AuthContext, ids: number[], permission: 'send' | 'draft') {

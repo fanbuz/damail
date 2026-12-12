@@ -93,6 +93,11 @@ test('active=false invalidates credentials and closes both IMAP connections', as
   await env.db.update(env.schema.accounts).set({
     userId: env.users.bob.id, secretEnc: encryptSecret('mailbox password fixture'),
   }).where(eq(env.schema.accounts.id, env.accounts.home.id));
+  const attempted = await request(`/Users/${env.users.bob.id}`, 'PATCH', patch([
+    { op: 'add', path: `${SCIM_IDENTITY}:subject`, value: 'replacement' },
+  ]));
+  assert.equal(attempted.status, 409);
+  assert.equal((await attempted.json()).detail, 'identity_bind_requires_unclaimed');
   const { ImapFlow } = await import('imapflow');
   const { withImapWriter } = await import('../src/sync/imap-writer.js');
   t.mock.method(ImapFlow.prototype, 'connect', async () => {});

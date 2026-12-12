@@ -93,7 +93,7 @@ export async function transferAccounts(tx: Tx, owned: Mailbox[], from: number, t
   `);
   // 删除成员时会按任务归属清理队列，先保留待处理邮件。通知渠道仍属个人，投递时另行复核。
   await tx.execute(sql`UPDATE jobs j SET payload = jsonb_set(j.payload, '{userId}', to_jsonb(${to}::int))
-    FROM messages m WHERE j.type = 'process_message' AND j.status IN ('queued', 'running')
+    FROM messages m WHERE j.type = 'process_message' AND NOT (j.payload ? 'grant') AND NOT (j.payload ? 'analyzeOnly') AND j.status IN ('queued', 'running')
     AND m.id = (j.payload->>'messageId')::bigint AND m.account_id = ANY(${mailboxIds})`);
   for (const { id, email } of owned) {
     await recordSecurityEvent(tx, from, actor, 'transfer_out', email);

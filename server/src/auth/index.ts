@@ -19,6 +19,7 @@ export type AuthContext = {
   scopes: string[];
   scope: Scope;
   apiKeyId?: number;
+  apiKeyVersion?: string;
   // MCP OAuth 授权（kind === 'oauth'）：scopes 为 mail:* 形式
   oauth?: { authorizationId: number; clientId: string; scopes: OAuthScope[] };
   // 规则等系统内部发起的操作，用于审计日志
@@ -240,6 +241,7 @@ async function resolveApiKey(token: string): Promise<AuthContext | null> {
     scopes: key.scopes,
     scope: await resolveScope(key.userId, key.accountIds),
     apiKeyId: key.id,
+    apiKeyVersion: sha256(key.keyHash),
   };
 }
 

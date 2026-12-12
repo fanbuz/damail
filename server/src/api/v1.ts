@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { actorOf, onSessionRevoked, requireAuth, requireScope, revalidateEventScope, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { audit, skipRequestAudit } from '../lib/audit.js';
+import { mailboxGrant } from '../services/mailbox-access.js';
 import { ActionError, deleteMessages, moveMessages, setFlags, setReplyDismissed, threadMessageIds } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { labelNames, listLabels, setMessageLabels, setThreadLabels } from '../services/labels.js';
@@ -203,7 +204,7 @@ export const v1Routes = new Hono<AppEnv>()
     if (await isIgnoredSender(msg.from.address)) {
       throw new ActionError(L('发件人在忽略名单里，不会送给 AI 分析', 'The sender is on the ignore list and is never sent to AI'));
     }
-    await enqueue('process_message', { messageId: msg.id, analyzeOnly: true, reanalyze: true });
+    await enqueue('process_message', { messageId: msg.id, analyzeOnly: true, reanalyze: true, grant: mailboxGrant(c.var.auth) });
     return c.json({ queued: true }, 202);
   })
   .get('/messages/:id/raw', async (c) => {

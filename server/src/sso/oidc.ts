@@ -49,6 +49,7 @@ function cachedRequest<T>(cache: Map<string, CacheEntry<T>>, key: string, refres
 }
 
 export function assertIdpUrl(value: string) {
+  if (!URL.canParse(value)) throw new SsoError('invalid_idp_url');
   const u = new URL(value);
   const host = u.hostname.replace(/^\[|\]$/g, '');
   // 管理员配置的企业 IdP 可以在内网；公网必须 HTTPS，禁止凭证、fragment 与非 HTTP 协议。
@@ -74,7 +75,8 @@ export const backchannelUrl = (p: Pick<IdentityProvider, 'slug'>) => `${config.p
 async function jsonRequest(url: string, options: Partial<SafeRequest> = {}) {
   assertIdpUrl(url);
   // 信任边界是仅管理员可写的 IdP 配置及其 discovery；明确允许企业内网，无重定向、限时、限响应大小。
-  const res = await safeRequest({ ...options, url, allowPrivate: true, timeoutMs: 10_000, maxBytes: 512 * 1024 });
+  const res = await safeRequest({ ...options, url, allowPrivate: true, timeoutMs: 10_000, maxBytes: 512 * 1024 })
+    .catch(() => { throw new SsoError('idp_request_failed', 502); });
   if (res.status !== 200) throw new SsoError('idp_request_failed', 502);
   try {
     const parsed: unknown = JSON.parse(res.text);

@@ -1,19 +1,21 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { AuthContext } from '../auth/index.js';
 import { accounts, apiKeys, mcpAuthorizations, users } from '../db/schema.js';
+import { sha256 } from '../lib/crypto.js';
 import type { Tx } from './member-lock.js';
 
 export type MailboxGrant = {
   userId: number;
   accountIds: number[];
   apiKeyId?: number;
+  apiKeyVersion?: string;
   authorizationId?: number;
 };
 
 export function mailboxGrant(auth: AuthContext): MailboxGrant {
   return {
     userId: auth.userId, accountIds: auth.scope.accountIds ?? [],
-    ...(auth.kind === 'apiKey' ? { apiKeyId: auth.apiKeyId ?? 0 } : {}),
+    ...(auth.kind === 'apiKey' ? { apiKeyId: auth.apiKeyId ?? 0, apiKeyVersion: auth.apiKeyVersion } : {}),
     ...(auth.kind === 'oauth' ? { authorizationId: auth.oauth?.authorizationId ?? 0 } : {}),
   };
 }
@@ -28,11 +30,19 @@ export async function lockGrantedAccounts(tx: Tx, grant: MailboxGrant, ids: numb
     .where(and(eq(accounts.userId, grant.userId), isNull(users.disabledAt), inArray(accounts.id, targets)))
     .orderBy(accounts.id).for('share', { of: accounts });
   const owned = rows.map((r) => r.id);
-  const table = grant.apiKeyId !== undefined ? apiKeys : mcpAuthorizations;
-  const credentialId = grant.apiKeyId ?? grant.authorizationId;
-  if (credentialId === undefined) return owned;
-  const [credential] = await tx.select({ accountIds: table.accountIds, scopes: table.scopes }).from(table)
-    .where(and(eq(table.id, credentialId), eq(table.userId, grant.userId), isNull(table.revokedAt))).for('share');
-  if (!credential || (permission && !credential.scopes.includes(grant.apiKeyId !== undefined ? permission : `mail:${permission}`))) return [];
-  return owned.filter((id) => credential.accountIds === null || credential.accountIds.includes(id));
+  let restricted: number[] | null = null;
+  if (grant.apiKeyId !== undefined) {
+    const [key] = await tx.select({ accountIds: apiKeys.accountIds, scopes: apiKeys.scopes, keyHash: apiKeys.keyHash })
+      .from(apiKeys).where(and(eq(apiKeys.id, grant.apiKeyId), eq(apiKeys.userId, grant.userId), isNull(apiKeys.revokedAt))).for('share');
+    // 轮转会保留记录 ID。任务只保存版本指纹，不保存原密钥或认证用的哈希。
+    if (!key || sha256(key.keyHash) !== grant.apiKeyVersion || (permission && !key.scopes.includes(permission))) return [];
+    restricted = key.accountIds;
+  } else if (grant.authorizationId !== undefined) {
+    const [access] = await tx.select({ accountIds: mcpAuthorizations.accountIds, scopes: mcpAuthorizations.scopes })
+      .from(mcpAuthorizations).where(and(eq(mcpAuthorizations.id, grant.authorizationId),
+        eq(mcpAuthorizations.userId, grant.userId), isNull(mcpAuthorizations.revokedAt))).for('share');
+    if (!access || (permission && !access.scopes.includes(`mail:${permission}`))) return [];
+    restricted = access.accountIds;
+  }
+  return owned.filter((id) => restricted === null || restricted.includes(id));
 }

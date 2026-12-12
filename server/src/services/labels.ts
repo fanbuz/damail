@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { jobs, labels, labelSuggestions, messageLabels, messages, rules, type Label } from '../db/schema.js';
+import type { Tx } from './member-lock.js';
+import { accounts, jobs, labels, labelSuggestions, messageLabels, messages, rules, type Label } from '../db/schema.js';
 import { currentLocale, intlLocale, isLocale, L, LOCALES, pickLocale, withLocale, type I18n, type Locale } from '../i18n/index.js';
 import { ActionError } from './actions.js';
 import { categoryLabel, generateJson, getAiConfig, type PromptLabel } from './ai.js';
@@ -98,6 +99,8 @@ export async function listLabels(scope: Scope) {
       FROM message_labels ml
       JOIN messages m ON m.id = ml.message_id
       JOIN folders f ON f.id = m.folder_id
+      JOIN accounts a ON a.id = m.account_id AND a.user_id = ${currentUserId()}
+      JOIN labels l ON l.id = ml.label_id AND l.user_id = a.user_id
       WHERE NOT ml.removed AND ${NOT_TRASH} ${scopeSql(scope, 'm.account_id')}
       GROUP BY ml.label_id
     `),
@@ -188,7 +191,10 @@ export async function labelsForMessages(messageIds: number[]): Promise<Map<numbe
     .select({ messageId: messageLabels.messageId, id: labels.id, i18n: labels.i18n, color: labels.color })
     .from(messageLabels)
     .innerJoin(labels, eq(labels.id, messageLabels.labelId))
-    .where(and(inArray(messageLabels.messageId, messageIds), eq(messageLabels.removed, false)))
+    .innerJoin(messages, eq(messages.id, messageLabels.messageId))
+    .innerJoin(accounts, eq(accounts.id, messages.accountId))
+    .where(and(inArray(messageLabels.messageId, messageIds), eq(messageLabels.removed, false),
+      eq(labels.userId, accounts.userId), eq(accounts.userId, currentUserId()), accountScopeSql(sql`${messages.accountId}`)))
     .orderBy(asc(labels.id));
   for (const { messageId, ...l } of rows) out.set(messageId, [...(out.get(messageId) ?? []), brief(l)]);
   return out;
@@ -203,6 +209,7 @@ export async function labelsForThreads(threadIds: string[], scope: Scope): Promi
     FROM message_labels ml
     JOIN labels l ON l.id = ml.label_id
     JOIN messages m ON m.id = ml.message_id
+    JOIN accounts a ON a.id = m.account_id AND a.user_id = l.user_id AND a.user_id = ${currentUserId()}
     WHERE NOT ml.removed AND m.thread_id = ANY(${sql.param(threadIds)}::text[]) ${scopeSql(scope, 'm.account_id')}
     ORDER BY m.thread_id, l.id
   `);
@@ -215,77 +222,78 @@ export async function messageLabelIds(messageId: number) {
   const rows = await db
     .select({ id: messageLabels.labelId })
     .from(messageLabels)
-    .where(and(eq(messageLabels.messageId, messageId), eq(messageLabels.removed, false)));
+    .innerJoin(labels, eq(labels.id, messageLabels.labelId))
+    .innerJoin(messages, eq(messages.id, messageLabels.messageId))
+    .innerJoin(accounts, eq(accounts.id, messages.accountId))
+    .where(and(eq(messageLabels.messageId, messageId), eq(messageLabels.removed, false),
+      eq(labels.userId, accounts.userId), eq(accounts.userId, currentUserId()), accountScopeSql(sql`${messages.accountId}`)));
   return rows.map((r) => r.id);
 }
 
-/** 用户手动加、去掉标签。去掉的留一条 removed 记录，重新分析不会再打回来 */
-export async function setMessageLabels(scope: Scope, messageId: number, change: { add?: number[]; remove?: number[] }) {
-  const msg = await db.query.messages.findFirst({ where: eq(messages.id, messageId), columns: { id: true, accountId: true } });
-  if (!msg || (!scope.system && !scope.accountIds.includes(msg.accountId))) throw new ActionError(L('邮件不存在', 'Message not found'), 404);
-  const add = [...new Set(change.add ?? [])];
-  const remove = [...new Set(change.remove ?? [])].filter((id) => !add.includes(id));
-  const ids = [...add, ...remove];
-  if (ids.length) {
-    const known = await db.select({ id: labels.id }).from(labels).where(and(inArray(labels.id, ids), eq(labels.userId, currentUserId())));
-    if (known.length !== ids.length) throw notFound();
-  }
-  const upsert = (labelId: number, removed: boolean) =>
-    db
-      .insert(messageLabels)
-      .values({ messageId, labelId, source: 'manual', removed })
-      .onConflictDoUpdate({ target: [messageLabels.messageId, messageLabels.labelId], set: { source: 'manual', removed, createdAt: new Date() } });
-  for (const id of add) await upsert(id, false);
-  for (const id of remove) await upsert(id, true);
-  return (await labelsForMessages([messageId])).get(messageId) ?? [];
+// 整批锁住邮箱后再写，防止过户已完成标签映射却又写回旧标签。
+async function lockLabelTargets(tx: Tx, scope: Scope, target: { ids: number[] } | { threads: string[] }) {
+  return tx.select({ id: messages.id, threadId: messages.threadId }).from(messages)
+    .innerJoin(accounts, eq(accounts.id, messages.accountId))
+    .where(and(eq(accounts.userId, currentUserId()), accountScopeSql(sql`${messages.accountId}`, scope),
+      'ids' in target ? inArray(messages.id, target.ids) : inArray(messages.threadId, target.threads)))
+    .orderBy(accounts.id).for('share', { of: accounts });
 }
 
-/** 按会话加、去掉标签（列表右键菜单、多选）：会话里范围内的每封邮件都改，规则同 setMessageLabels */
-export async function setThreadLabels(scope: Scope, threadIds: string[], change: { add?: number[]; remove?: number[] }) {
+type LabelChange = { add?: number[]; remove?: number[] };
+
+async function changeLabels(scope: Scope, target: { ids: number[] } | { threads: string[] }, change: LabelChange) {
   const add = [...new Set(change.add ?? [])];
   const remove = [...new Set(change.remove ?? [])].filter((id) => !add.includes(id));
   const ids = [...add, ...remove];
-  if (!ids.length || !threadIds.length) return { updated: 0 };
-  const known = await db.select({ id: labels.id }).from(labels).where(and(inArray(labels.id, ids), eq(labels.userId, currentUserId())));
-  if (known.length !== ids.length) throw notFound();
-  const msgs = await db
-    .select({ id: messages.id })
-    .from(messages)
-    .where(
-      and(inArray(messages.threadId, threadIds), !scope.system ? inArray(messages.accountId, scope.accountIds.length ? scope.accountIds : [-1]) : undefined),
-    );
-  if (!msgs.length) return { updated: 0 };
-  const rows = msgs.flatMap((m) => [
-    ...add.map((labelId) => ({ messageId: m.id, labelId, source: 'manual', removed: false })),
-    ...remove.map((labelId) => ({ messageId: m.id, labelId, source: 'manual', removed: true })),
-  ]);
-  await db
-    .insert(messageLabels)
-    .values(rows)
-    .onConflictDoUpdate({
+  return db.transaction(async (tx) => {
+    const msgs = await lockLabelTargets(tx, scope, target);
+    if ('ids' in target ? !msgs.length : new Set(msgs.map((m) => m.threadId)).size !== new Set(target.threads).size) throw notFound();
+    if (!ids.length || !msgs.length) return { updated: 0 };
+    const known = await tx.$count(labels, and(inArray(labels.id, ids), eq(labels.userId, currentUserId())));
+    if (known !== ids.length) throw notFound();
+    const rows = msgs.flatMap((m) => ids.map((labelId) => ({
+      messageId: m.id, labelId, source: 'manual', removed: remove.includes(labelId),
+    })));
+    await tx.insert(messageLabels).values(rows).onConflictDoUpdate({
       target: [messageLabels.messageId, messageLabels.labelId],
       set: { source: 'manual', removed: sql`excluded.removed`, createdAt: new Date() },
     });
-  return { updated: msgs.length };
+    return { updated: msgs.length };
+  });
+}
+
+/** 用户手动去掉的标签保留移除记录，重新分析不会再打回来。 */
+export async function setMessageLabels(scope: Scope, messageId: number, change: LabelChange) {
+  await changeLabels(scope, { ids: [messageId] }, change);
+  return (await labelsForMessages([messageId])).get(messageId) ?? [];
+}
+
+export function setThreadLabels(scope: Scope, threadIds: string[], change: LabelChange) {
+  return changeLabels(scope, { threads: threadIds }, change);
 }
 
 /**
  * AI 分析后更新这封邮件上 AI 打的标签：去掉这次没选的，加上新选的。
  * 手动加的、手动去掉的、采用推荐时打的都不动
  */
-export async function applyAiLabels(messageId: number, labelIds: number[]) {
-  await db
+export async function applyAiLabels(messageId: number, labelIds: number[], tx?: Tx): Promise<void> {
+  if (!tx) return db.transaction((client) => applyAiLabels(messageId, labelIds, client));
+  if (!(await lockLabelTargets(tx, tenantScope(), { ids: [messageId] })).length) throw notFound();
+  const owned = and(eq(labels.userId, currentUserId()), inArray(labels.id, labelIds));
+  if (labelIds.length && await tx.$count(labels, owned) !== labelIds.length) throw notFound();
+  await tx
     .delete(messageLabels)
     .where(
       and(
         eq(messageLabels.messageId, messageId),
         eq(messageLabels.source, 'ai'),
+        inArray(messageLabels.labelId, tx.select({ id: labels.id }).from(labels).where(eq(labels.userId, currentUserId()))),
         eq(messageLabels.removed, false),
         labelIds.length ? notInArray(messageLabels.labelId, labelIds) : undefined,
       ),
     );
   if (labelIds.length)
-    await db
+    await tx
       .insert(messageLabels)
       .values(labelIds.map((labelId) => ({ messageId, labelId, source: 'ai' })))
       .onConflictDoNothing();
@@ -353,8 +361,10 @@ function baseDomain(domain: string) {
 export async function buildSuggestGroups(scope: Scope = tenantScope()): Promise<SuggestGroup[]> {
   const rows = await db.execute<GroupRow & { labeled: boolean }>(sql`
     SELECT m.id, m.from_address, m.from_name, m.subject, i.summary, i.category, m.date,
-           EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND NOT ml.removed) AS labeled
+           EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id
+             WHERE ml.message_id = m.id AND l.user_id = a.user_id AND NOT ml.removed) AS labeled
     FROM messages m
+    JOIN accounts a ON a.id = m.account_id AND a.user_id = ${currentUserId()}
     JOIN folders f ON f.id = m.folder_id
     LEFT JOIN message_insights i ON i.message_id = m.id
     WHERE m.date > now() - make_interval(days => ${SUGGEST_DAYS})
@@ -529,7 +539,12 @@ export async function runLabelSuggestions() {
     for (const n of names) taken.set(n, 0);
     values.push({ userId: currentUserId(), runId, i18n, color: LABEL_COLORS[(existing.length + values.length) % LABEL_COLORS.length]!, messageIds: ids });
   }
-  if (values.length) await db.insert(labelSuggestions).values(values);
+  if (values.length) await db.transaction(async (tx) => {
+    const ids = [...new Set(values.flatMap((v) => v.messageIds ?? []))];
+    const owned = await lockLabelTargets(tx, tenantScope(), { ids });
+    if (owned.length !== ids.length) { values.length = 0; return; }
+    await tx.insert(labelSuggestions).values(values);
+  });
   return { runId, suggestions: values.length, groups: groups.length };
 }
 
@@ -627,7 +642,10 @@ export async function acceptSuggestion(id: number, input: z.input<typeof acceptI
   // 邮件可能已经被删掉了，只给还在的打；用户手动去掉过的保持去掉
   const res = await db.execute(sql`
     INSERT INTO message_labels (message_id, label_id, source)
-    SELECT m.id, ${label.id}, 'suggestion' FROM messages m WHERE ${accountScopeSql(sql`m.account_id`)} AND m.id = ANY(${sql.param(s.messageIds)}::bigint[])
+    SELECT m.id, ${label.id}, 'suggestion' FROM messages m
+    JOIN accounts a ON a.id = m.account_id AND a.user_id = ${label.userId}
+    WHERE ${accountScopeSql(sql`m.account_id`)} AND m.id = ANY(${sql.param(s.messageIds)}::bigint[])
+    ORDER BY a.id FOR SHARE OF a
     ON CONFLICT DO NOTHING
   `);
   await db.update(labelSuggestions).set({ status: 'accepted', labelId: label.id }).where(and(eq(labelSuggestions.id, id), eq(labelSuggestions.userId, currentUserId())));

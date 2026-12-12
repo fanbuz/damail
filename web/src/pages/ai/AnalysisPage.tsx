@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, App, Button, Card, Flex, Form, InputNumber, Progress, Space, Spin, Switch, Tag, Typography, theme } from 'antd';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { api, getAiAnalysisSettings, type AiAnalysisSettings, type IgnoredSender } from '../../api';
+import { api, getAuthStatus, getAiAnalysisSettings, type AiAnalysisSettings, type IgnoredSender } from '../../api';
 import { AccountScope, accountScopeRule } from '../../components/AccountScope';
 import { SettingRow } from '../../components/SettingsPage';
 import { intlLocale, t } from '../../i18n';
@@ -38,6 +38,7 @@ export function AnalysisPage({ isAdmin }: { isAdmin: boolean }) {
   const [backfill, setBackfill] = useState(100);
   const [queuing, setQueuing] = useState(false);
 
+  const auth = useQuery({ queryKey: ['auth'], queryFn: getAuthStatus });
   const ignored = useQuery({ queryKey: ['contacts', 'ignored'], queryFn: () => api<IgnoredSender[]>('/api/admin/ignored-senders') });
   const data = useQuery({
     queryKey: ['ai-analysis'],
@@ -111,7 +112,7 @@ export function AnalysisPage({ isAdmin }: { isAdmin: boolean }) {
             </Button>
           </Flex>
 
-          {d.ai.channelName && <Alert type="info" showIcon title={t.analysis.destination}
+          {auth.data?.multiUser && d.ai.channelName && <Alert type="info" showIcon title={t.analysis.destination}
             description={[d.ai.channelName, d.ai.provider, d.ai.hostname].filter(Boolean).join(' · ')} />}
           {!aiReady && (
             <Alert

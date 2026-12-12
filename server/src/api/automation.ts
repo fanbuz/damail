@@ -362,7 +362,10 @@ export const automationAdminRoutes = new Hono<AppEnv>()
   .get('/channels', async (c) => {
     const rows = await db.select().from(channels).where(eq(channels.userId, currentUserId())).orderBy(channels.id);
     const events: Record<string, string> = eventLabels();
-    if (await db.$count(users) < 2) delete events['account.transfer'];
+    if (await db.$count(users) < 2) {
+      delete events['account.transfer'];
+      delete events['security.account'];
+    }
     if (c.var.auth.role !== 'admin') delete events[BREAK_GLASS_LOGIN];
     return c.json({ items: rows.map(publicChannel), events, types: CHANNEL_TYPES });
   })
