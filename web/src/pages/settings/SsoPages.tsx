@@ -10,6 +10,7 @@ import { fullDate } from '../../lib/format';
 export function ssoError(error: unknown) {
   if (error instanceof ApiError) {
     const mapped: Record<string, string> = { break_glass_protected: t.members.breakGlassProtected, last_login_method: t.sso.lastLoginMethod, last_admin: t.sso.lastAdmin, identity_already_bound: t.sso.identityTaken, provider_identity_immutable: t.sso.providerImmutable };
+    if (error.code === 'client_secret_decision_required') return t.sso.secretRequiredOnChange;
     if (error.code === 'invalid_session_max_age') return t.sso.sessionMaxAgeInvalid;
     if (error.code && mapped[error.code]) return mapped[error.code];
   }
@@ -26,6 +27,7 @@ function ProviderDialog({ provider, close }: { provider: IdentityProvider | null
   const [form] = Form.useForm<ProviderInput>();
   const qc = useQueryClient(); const { message } = App.useApp();
   const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
+  const [clearSecret, setClearSecret] = useState(false);
   const sessionOptions = [
     { value: 0, label: t.sso.sessionDefault },
     ...[1, 8, 12].map((hours) => ({ value: hours * 3600, label: t.accountForm.hours(hours) })),
@@ -38,7 +40,7 @@ function ProviderDialog({ provider, close }: { provider: IdentityProvider | null
   const submit = async (values: ProviderInput) => {
     setBusy(true); setError(undefined);
     try {
-      await saveIdentityProvider({ ...values, type: 'oidc', clientSecret: values.clientSecret || undefined }, provider?.id);
+      await saveIdentityProvider({ ...values, type: 'oidc', clientSecret: clearSecret ? '' : values.clientSecret || undefined }, provider?.id);
       await qc.invalidateQueries({ queryKey: ['sso-providers'] }); await qc.invalidateQueries({ queryKey: ['sso-public'] });
       message.success(t.common.saved); close();
     } catch (e) { setError(ssoError(e)); } finally { setBusy(false); }
@@ -51,7 +53,10 @@ function ProviderDialog({ provider, close }: { provider: IdentityProvider | null
       <Form.Item name="issuer" label={t.sso.issuer} extra={t.sso.privateHint} rules={[{ required: true }, { type: 'url' }]}><Input /></Form.Item>
       <Form.Item name="clientId" label={t.sso.clientId} rules={[{ required: true }]}><Input /></Form.Item>
       {provider && <Typography.Paragraph type="secondary">{t.sso.immutableHint}</Typography.Paragraph>}
-      <Form.Item name="clientSecret" label={t.sso.clientSecret}><Input.Password autoComplete="new-password" placeholder={provider?.hasClientSecret ? t.sso.secretPlaceholder : undefined} /></Form.Item>
+      {provider?.hasClientSecret && <Form.Item label={t.sso.clearSecret}>
+        <Switch checked={clearSecret} onChange={setClearSecret} />
+      </Form.Item>}
+      {!clearSecret && <Form.Item name="clientSecret" label={t.sso.clientSecret}><Input.Password autoComplete="new-password" placeholder={provider?.hasClientSecret ? t.sso.secretPlaceholder : undefined} /></Form.Item>}
       <Form.Item name="scopes" label={t.sso.scopes} rules={[{ required: true }]}><Input /></Form.Item>
       <Flex gap={12} wrap>
         {(['username', 'email', 'name', 'groups'] as const).map((key) => <Form.Item key={key} name={['claims', key]} label={t.sso[`${key}Claim`]} rules={[{ required: true }]} style={{ flex: '1 1 200px' }}><Input /></Form.Item>)}

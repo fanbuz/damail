@@ -28,6 +28,7 @@ export type AuthContext = {
 export type AppEnv = { Variables: { auth: AuthContext } };
 
 const sessionUsers = new WeakMap<Context, NonNullable<Awaited<ReturnType<typeof activeUser>>>>();
+const verifiedSso = new WeakMap<Context, { id: string; expiresAt: number }>();
 const COOKIE = 'dm_session';
 const SESSION_SCOPES = ['read', 'organize', 'draft', 'send', 'automation', 'admin'];
 export const SESSION_TTL = 30 * 24 * 3600;
@@ -41,22 +42,33 @@ export function onSessionRevoked(c: Context<AppEnv>, close: () => void) {
   let current = streams.get(userId);
   if (!current) streams.set(userId, current = new Set());
   const session = kind === 'session';
-  const entry = { close, session, ssoId: session ? sessionPayload(c)?.ssoSessionId : undefined };
+  const sso = session ? verifiedSso.get(c) : undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const entry = { close: () => { unwatch(); close(); }, session, ssoId: sso?.id };
   current.add(entry);
-  return () => {
+  const unwatch = () => {
+    clearTimeout(timer);
     current.delete(entry);
     if (current.size === 0 && streams.get(userId) === current) streams.delete(userId);
   };
+  if (sso) {
+    // 空闲事件流和持续输出的助手都要按时断开。30 天超过 Node 单次定时器上限。
+    const expire = () => {
+      const remaining = sso.expiresAt - Date.now();
+      if (remaining <= 0) entry.close();
+      else timer = setTimeout(expire, Math.min(remaining, 2_147_483_647)).unref();
+    };
+    expire();
+  }
+  return unwatch;
 }
 export function disconnectUserStreams(userId: number, only: 'sessions' | ReadonlySet<string> | undefined = undefined) {
   const current = streams.get(userId);
   for (const entry of current ?? []) {
     if (only === 'sessions' && !entry.session) continue;
     if (only && only !== 'sessions' && (!entry.ssoId || !only.has(entry.ssoId))) continue;
-    current?.delete(entry);
     entry.close();
   }
-  if (current?.size === 0) streams.delete(userId);
 }
 
 /** 监听连接中断时关闭存量流，避免接收不到吊销通知的流继续保持打开。 */
@@ -119,6 +131,14 @@ export async function issueSession(c: Context, verified: { id: number; passwordH
   return true;
 }
 
+/** 改密和解绑只更新会话指纹，不能把 SSO 换成独立的本地会话。 */
+export async function reissueSession(c: Context, user: SessionState & { id: number }) {
+  const sso = verifiedSso.get(c);
+  const issued = await issueSession(c, user, sso ? { ssoSessionId: sso.id } : undefined);
+  if (!issued) clearSession(c);
+  return issued;
+}
+
 export function clearSession(c: Context) {
   deleteCookie(c, COOKIE, { path: '/' });
 }
@@ -145,14 +165,21 @@ function sessionPayload(c: Context) {
 
 export async function readSession(c: Context, fresh = false): Promise<number | null> {
   const payload = sessionPayload(c);
-  if (!payload || payload.exp < Date.now() / 1000) return null;
+  if (!payload || payload.exp <= Date.now() / 1000) return null;
   const cached = fresh ? undefined : sessionUsers.get(c);
   const user = cached ?? await activeUser(payload.uid);
   if (!user || (payload.ssoSessionId && user.breakGlass) || !payload.pv || payload.pv !== remember(payload.uid, user)) return null;
-  if (!cached && payload.ssoSessionId && !(await db.query.ssoSessions.findFirst({
-    where: and(eq(ssoSessions.id, payload.ssoSessionId), eq(ssoSessions.userId, payload.uid), gt(ssoSessions.expiresAt, new Date())),
-    columns: { id: true },
-  }))) return null;
+  if (payload.ssoSessionId) {
+    if (!cached) {
+      const session = await db.query.ssoSessions.findFirst({
+        where: and(eq(ssoSessions.id, payload.ssoSessionId), eq(ssoSessions.userId, payload.uid)),
+        columns: { id: true, expiresAt: true },
+      });
+      if (!session) return null;
+      verifiedSso.set(c, { id: session.id, expiresAt: Math.min(payload.exp * 1000, session.expiresAt.getTime()) });
+    }
+    if (verifiedSso.get(c)!.expiresAt <= Date.now()) return null;
+  }
   sessionUsers.set(c, user);
   return payload.uid;
 }
@@ -167,7 +194,7 @@ export async function lockVerifiedSession(c: Context, tx: Parameters<Parameters<
   const current = await tx.query.users.findFirst({ where: eq(users.id, verified.id) });
   if (!current || current.disabledAt || (current.mustChangePassword && !options?.allowTemporary) || current.sessionEpoch !== verified.sessionEpoch) return false;
   const payload = sessionPayload(c);
-  if (!payload || payload.exp < Date.now() / 1000) return false;
+  if (!payload || payload.exp <= Date.now() / 1000) return false;
   const ssoId = payload.ssoSessionId;
   return !ssoId || (!current.breakGlass && Boolean(await tx.query.ssoSessions.findFirst({
     where: and(eq(ssoSessions.id, ssoId), eq(ssoSessions.userId, verified.id), gt(ssoSessions.expiresAt, new Date())),

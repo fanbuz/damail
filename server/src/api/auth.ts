@@ -4,7 +4,7 @@ import { passwordLoginAllowed } from '../sso/settings.js';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
-import { clearSession, disconnectUserStreams, issueSession, passwordChangeRequired, readSession, requireSession, revokeSessions, verifiedSessionUser, type AppEnv } from '../auth/index.js';
+import { clearSession, disconnectUserStreams, issueSession, reissueSession, passwordChangeRequired, readSession, requireSession, revokeSessions, verifiedSessionUser, type AppEnv } from '../auth/index.js';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
@@ -151,7 +151,7 @@ export const authRoutes = new Hono<AppEnv>()
     if (newPassword) {
       disconnectUserStreams(user.id, 'sessions');
       if (user.mustChangePassword) audit(`user:${user.id}`, 'user.password_changed_after_reset', { target: `user:${user.id}` });
-      if (!(await issueSession(c, updated))) return c.json({ error: 'unauthorized' }, 401);
+      if (!(await reissueSession(c, updated))) return c.json({ error: 'unauthorized' }, 401);
     }
     audit(`user:${user.id}`, 'user.update', { detail: { username: renamed ? username : undefined, password: Boolean(newPassword) } });
     return c.json(publicUser(updated));

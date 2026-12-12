@@ -13,7 +13,7 @@ let crypto: typeof import('../src/lib/crypto.js');
 let app: ReturnType<typeof import('../src/app.js').createApp>;
 let oldFolder: string;
 let scratch: string;
-let journal: { entries: Array<{ idx: number }> };
+let journal: { entries: Array<{ idx: number; when: number }> };
 const password = ['legacy', 'test', 'password'].join('-');
 const testUrl = process.env.TEST_DATABASE_URL ?? 'postgres://damail:damail@127.0.0.1:55434/damail_test';
 
@@ -166,6 +166,24 @@ test('0029 → 0034 单用户存量数据、凭证范围与设置升级后保持
   });
   const global = (await database.pool.query("SELECT value FROM settings WHERE key='ai'")).rows[0].value;
   assert.equal(global.analysisEnabled,undefined); assert.equal(global.model,'old-model');
+});
+
+test('0034 写入迁移记录失败时，0030 起的变更一起回滚，解除故障后可重试', async () => {
+  await legacy(true);
+  const cutoff = journal.entries.find((e) => e.idx === 34)!.when;
+  await database.pool.query(`ALTER TABLE drizzle.__drizzle_migrations ADD CONSTRAINT stop_at_34 CHECK (created_at < ${cutoff})`);
+  await assert.rejects(database.runMigrations(), (err: unknown) =>
+    err instanceof Error && (err.cause as { constraint?: string })?.constraint === 'stop_at_34');
+  const result = await database.pool.query(`
+    SELECT to_regclass('public.user_settings') AS settings, to_regclass('public.identity_providers') AS providers,
+      (SELECT count(*)::int FROM drizzle.__drizzle_migrations) AS migrations,
+      (SELECT count(*)::int FROM settings WHERE key = 'reports') AS reports
+  `);
+  assert.deepEqual(result.rows, [{ settings: null, providers: null, migrations: 30, reports: 1 }]);
+  await database.pool.query('ALTER TABLE drizzle.__drizzle_migrations DROP CONSTRAINT stop_at_34');
+  await database.runMigrations();
+  await verifySsoSessionMaxAgeColumn();
+  await verifyOwnership();
 });
 
 test('0023 → 0034 直接升级到最新版，旧密码指纹会话仍有效', async () => {

@@ -3,7 +3,7 @@ import { and, eq, gt, lt } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
-import { clearSession, disconnectUserStreams, issueSession, lockVerifiedSession, readSession, readSsoSessionId, requireSession, SESSION_TTL, type AppEnv } from '../auth/index.js';
+import { disconnectUserStreams, issueSession, reissueSession, lockVerifiedSession, readSession, readSsoSessionId, requireSession, SESSION_TTL, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
@@ -72,11 +72,10 @@ export const ssoRoutes = new Hono<AppEnv>()
   })
   .delete('/identities/:id', requireSession(), async (c) => {
     const id = z.coerce.number().int().positive().parse(c.req.param('id'));
-    const ssoSessionId = await readSsoSessionId(c);
     const { identity, user } = await unlinkIdentity(id, c.var.auth.userId, (tx) => lockVerifiedSession(c, tx));
     audit(`user:${user.id}`, 'auth.sso_unlink', { target: `identity:${id}`, detail: { providerId: identity.providerId } });
     // 保留当前会话的登录方式。若本次解绑已撤销当前 SSO 会话，则重新登录。
-    if (!(await issueSession(c, user, ssoSessionId ? { ssoSessionId } : undefined))) clearSession(c);
+    await reissueSession(c, user);
     return c.json({ ok: true });
   })
   .get('/logout', requireSession(), async (c) => c.json({ available: Boolean(await ssoLogoutUrl(c).catch(() => undefined)) }))

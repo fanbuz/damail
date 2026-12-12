@@ -68,12 +68,15 @@ export const ssoAdminRoutes = new Hono<AppEnv>()
       await userLock(tx);
       const before = await existingProvider(providerId, tx);
       // 已建立绑定或同步的命名空间不能被另一个身份源接管。
-      if ((before.issuer !== data.issuer || before.clientId !== data.clientId) &&
+      const clientChanged = before.issuer !== data.issuer || before.clientId !== data.clientId;
+      if (clientChanged &&
         (await tx.$count(userIdentities, eq(userIdentities.providerId, providerId))
           || await tx.$count(ssoRevokedSubjects, eq(ssoRevokedSubjects.providerId, providerId))
           || await tx.$count(scimTokens, eq(scimTokens.providerId, providerId)))) {
         throw new SsoError('provider_identity_immutable', 409);
       }
+      // 不能把旧客户端的密钥隐式发送给新身份源。公共客户端需明确清空密钥。
+      if (clientChanged && before.clientSecretEnc && clientSecret === undefined) throw new SsoError('client_secret_decision_required');
       if (before.enabled && !data.enabled) {
         const admins = await tx.select().from(users).where(and(eq(users.role, 'admin'), isNull(users.disabledAt)));
         // 身份源可以紧急停用，但实例必须还留有可登录的管理员。

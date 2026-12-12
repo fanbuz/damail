@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { eq } from 'drizzle-orm';
-import { Browser, PASSWORD, setup, startAuthorize, csrfOf, type Env } from './helpers.js';
+import { Browser, PASSWORD, mcp, setup, startAuthorize, csrfOf, type Env } from './helpers.js';
 import { mockIdp } from './sso-mock.js';
 let env: Env;
 let idp: Awaited<ReturnType<typeof mockIdp>>;
@@ -81,6 +81,28 @@ test('Authorization Code + PKCE creates JIT member and signs existing session; n
   assert.deepEqual(await reset.json(), { error: 'password_login_disabled' });
   assert.equal((await login(new Browser(env.base), 'employee')).status, 401);
 });
+test('身份源修改仅限管理员会话，个人解绑对他人的身份统一返回 404', async () => {
+  const path = `/api/admin/sso/providers/${providerId}`;
+  const update = { ...providerData, sessionMaxAgeSec: 300 };
+  const denied = await json(member, path, 'PUT', update);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { error: 'admin_required' });
+  const { key } = await (await json(admin, '/api/admin/api-keys', 'POST', { name: 'Admin key' })).json();
+  assert.ok(key);
+  const bearer = await fetch(env.base + path, {
+    method: 'PUT', headers: { authorization: `Bearer ${key}`, 'x-damail': '1', 'content-type': 'application/json' },
+    body: JSON.stringify(update),
+  });
+  assert.equal(bearer.status, 401);
+  assert.equal((await (await json(admin, path)).json()).sessionMaxAgeSec, null);
+  const { items } = await (await json(member, '/api/auth/sso/identities')).json();
+  for (const id of [items[0].id, items[0].id + 1]) {
+    const unlink = await json(admin, `/api/auth/sso/identities/${id}`, 'DELETE');
+    assert.equal(unlink.status, 404);
+    assert.deepEqual(await unlink.json(), { error: 'identity_not_found' });
+  }
+  assert.deepEqual((await (await json(member, '/api/auth/sso/identities')).json()).items, items);
+});
 test('token endpoint accepts one client authentication method per request', async () => {
   const mixed = await fetch(`${idp.issuer}/token`, {
     method: 'POST',
@@ -102,6 +124,54 @@ test('token endpoint accepts one client authentication method per request', asyn
   } finally {
     idp.reset();
     await updateProvider({ clientSecret: 'secret' });
+  }
+});
+test('更换身份源或客户端不可沿用旧密钥，显式清空后使用公共客户端', async () => {
+  const { clientSecret, ...input } = providerData;
+  const body = { ...input, slug: 'switch-client', enabled: false };
+  const created = await json(admin, '/api/admin/sso/providers', 'POST', { ...body, clientSecret });
+  assert.equal(created.status, 201);
+  const path = `/api/admin/sso/providers/${(await created.json()).id}`;
+  try {
+    const unchanged = await json(admin, path, 'PUT', body);
+    assert.equal((await unchanged.json()).hasClientSecret, true);
+    for (const change of [{ issuer: 'https://identity.example.com' }, { clientId: 'other' }]) {
+      const response = await json(admin, path, 'PUT', { ...body, ...change });
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: 'client_secret_decision_required' });
+    }
+    const replaced = await json(admin, path, 'PUT', { ...body, clientId: 'other', clientSecret: 'new secret' });
+    assert.equal((await replaced.json()).hasClientSecret, true);
+    const cleared = await json(admin, path, 'PUT', { ...body, clientSecret: '' });
+    assert.equal((await cleared.json()).hasClientSecret, false);
+  } finally {
+    await json(admin, path, 'DELETE');
+  }
+});
+test('Discovery 省略认证方式时分别编码 Basic 的客户端 ID 和密钥，拒绝机密客户端降级', async () => {
+  const clientId = 'app:+ &%';
+  const body = { ...providerData, slug: 'encoding', clientId, clientSecret: 's: +%&~', jitProvisioning: false };
+  const created = await json(admin, '/api/admin/sso/providers', 'POST', body);
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  try {
+    idp.state.expectedBasic = 'app%3A%2B+%26%25:s%3A+%2B%25%26%7E';
+    idp.state.claims = { aud: clientId };
+    const browser = new Browser(env.base);
+    const callback = async () => {
+      const start = await browser.request('/api/auth/sso/encoding/start');
+      const redirect = await fetch(start.headers.get('location')!, { redirect: 'manual' });
+      return browser.request(redirect.headers.get('location')!);
+    };
+    // 未绑定身份且关闭了 JIT，完成令牌验证后应在匹配账户时被拒绝。
+    assert.deepEqual(await (await callback()).json(), { error: 'identity_not_bound' });
+    idp.state.tokenAuthMethods = ['none'];
+    const { clearOidcCache } = await import('../src/sso/oidc.js');
+    clearOidcCache();
+    assert.deepEqual(await (await callback()).json(), { error: 'unsupported_client_auth' });
+  } finally {
+    idp.reset();
+    await json(admin, `/api/admin/sso/providers/${id}`, 'DELETE');
   }
 });
 test('SSO session expiry is provider-specific and affects new sign-ins only', async () => {
@@ -129,6 +199,24 @@ test('SSO session expiry is provider-specific and affects new sign-ins only', as
     await updateProvider({ sessionMaxAgeSec: null });
   }
   await checkSsoLifetime(defaultAge);
+});
+test('SSO 到期主动关闭空闲事件流，MCP 与 API Key 按各自凭证校验', async () => {
+  const { browser, session } = await checkSsoLifetime(30 * 86400);
+  const keyResponse = await json(browser, '/api/admin/api-keys', 'POST', { name: 'SSO expiry' });
+  assert.equal(keyResponse.status, 201);
+  const { key } = await keyResponse.json();
+  const headers = { cookie: `dm_session=${browser.cookies.get('dm_session')}`, 'x-damail': '1' };
+  assert.equal((await mcp(env, null, 'tools/list', {}, headers)).status, 200);
+  // 模拟服务端记录早于签名 Cookie 到期，不发送事件唤醒流。
+  const table = env.schema.ssoSessions;
+  await env.db.update(table).set({ expiresAt: new Date(Date.now() + 1000) }).where(eq(table.id, session.id));
+  const res = await browser.request('/api/v1/events', { signal: AbortSignal.timeout(5000) });
+  const reader = res.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /event: ready/);
+  assert.equal((await reader.read()).done, true);
+  assert.equal((await mcp(env, null, 'tools/list', {}, headers)).status, 401);
+  assert.equal((await mcp(env, key, 'tools/list', {}, headers)).status, 200);
+  assert.equal((await fetch(`${env.base}/api/v1/accounts`, { headers: { authorization: `Bearer ${key}` } })).status, 200);
 });
 test('provider management accepts valid lifetimes and rejects invalid input', async () => {
   const endpoint = '/api/admin/sso/providers';
@@ -378,6 +466,31 @@ test('backchannel sid-only logout and malformed signed claims', async () => {
   assert.equal((await (await json(b, '/api/auth/status')).json()).user, null);
   assert.equal((await (await json(alternate, '/api/auth/status')).json()).user.id, memberId);
   assert.equal((await (await json(admin, '/api/auth/status')).json()).user.id, env.users.alice.id);
+});
+test('成员禁用密码登录时，SSO 内修改本地密码仍受原会话期限和登出约束', async () => {
+  const subject = 'bob-password-change';
+  const bound = await json(admin, `/api/admin/sso/users/${env.users.bob.id}/identities`, 'POST', { providerId, subject });
+  assert.equal(bound.status, 201);
+  try {
+    await updateProvider({ sessionMaxAgeSec: 300 });
+    assert.equal((await json(admin, '/api/admin/sso/policy', 'PUT', { disableMemberPassword: true })).status, 200);
+    idp.state.claims = { sub: subject };
+    const { browser, session } = await checkSsoLifetime(300);
+    const response = await json(browser, '/api/auth/account', 'PUT', { currentPassword: PASSWORD, newPassword: 'updated member password' });
+    assert.equal(response.status, 200);
+    assert.ok(sessionCookieAge(response) <= 300);
+    const { verifySession } = await import('../src/lib/crypto.js');
+    const payload = verifySession<{ exp: number; ssoSessionId: string }>(browser.cookies.get('dm_session')!);
+    assert.equal(payload?.ssoSessionId, session.id);
+    assert.equal(payload.exp, Math.floor(session.expiresAt.getTime() / 1000));
+    assert.equal((await (await json(browser, '/api/auth/sso/logout')).json()).available, true);
+    await env.db.delete(env.schema.ssoSessions).where(eq(env.schema.ssoSessions.id, session.id));
+    assert.equal((await json(browser, '/api/v1/accounts')).status, 401);
+  } finally {
+    idp.reset();
+    await updateProvider({ sessionMaxAgeSec: null });
+    await json(admin, '/api/admin/sso/policy', 'PUT', { disableMemberPassword: false });
+  }
 });
 test('parallel first logins create one identity and audits contain outcome only', async () => {
   idp.state.claims = { sub: 'parallel-user', preferred_username: 'parallel' };

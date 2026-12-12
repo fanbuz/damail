@@ -10,6 +10,7 @@ export async function mockIdp() {
   let issuer = '';
   const state = { alg: 'RS256', kid: 'rsa', key: rsa.privateKey, jwksRequests: 0, userinfoRequests: 0, jwksRotated: false, corruptPkce: false,
     claims: {} as Record<string, unknown>, userinfo: {} as Record<string, unknown>, omitClaims: [] as string[], forge: false, beforeTokenResponse: undefined as (() => Promise<void>) | undefined,
+    expectedBasic: 'damail:secret',
     tokenAuthMethods: undefined as string[] | undefined, tokenAuthMethod: 'client_secret_basic' as 'client_secret_basic' | 'client_secret_post' | 'none' };
   const codes = new Map<string, URLSearchParams>();
   const jwt = (claims: Record<string, unknown>, options: { alg?: string; kid?: string; key?: KeyObject } = {}) => {
@@ -41,7 +42,7 @@ export async function mockIdp() {
       const authorization = req.headers.authorization;
       if (/^Basic\s/i.test(authorization ?? '') && (form.has('client_id') || form.has('client_secret'))) return json({ error: 'invalid_request' }, 400);
       const validClient = state.tokenAuthMethod === 'client_secret_basic'
-        ? authorization === `Basic ${Buffer.from('damail:secret').toString('base64')}`
+        ? authorization === `Basic ${Buffer.from(state.expectedBasic).toString('base64')}`
         : authorization === undefined && form.get('client_id') === 'damail' &&
           (state.tokenAuthMethod === 'client_secret_post' ? form.get('client_secret') === 'secret' : !form.has('client_secret'));
       if (!validClient) return json({ error: 'invalid_client' }, 401);
@@ -59,5 +60,5 @@ export async function mockIdp() {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { issuer, state, jwt, rsa, ec, rotated, reset() { Object.assign(state, { alg: 'RS256', kid: 'rsa', key: rsa.privateKey, claims: {}, userinfo: {}, omitClaims: [], corruptPkce: false, forge: false, beforeTokenResponse: undefined, tokenAuthMethods: undefined, tokenAuthMethod: 'client_secret_basic' }); }, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }) };
+  return { issuer, state, jwt, rsa, ec, rotated, reset() { Object.assign(state, { alg: 'RS256', kid: 'rsa', key: rsa.privateKey, claims: {}, userinfo: {}, omitClaims: [], corruptPkce: false, forge: false, beforeTokenResponse: undefined, expectedBasic: 'damail:secret', tokenAuthMethods: undefined, tokenAuthMethod: 'client_secret_basic' }); }, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }
