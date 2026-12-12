@@ -18,14 +18,12 @@ export function openLiveSession(
 ) {
   const controller = new AbortController();
   const { signal } = controller;
-  let connection: AbortController | undefined;
   let source: EventSource | undefined;
   let retry: number | undefined;
   let retries = 0;
   let lastSeen = Date.now();
   const stop = () => {
     controller.abort();
-    connection?.abort();
     source?.close();
     window.clearTimeout(retry);
     window.clearInterval(watchdog);
@@ -36,7 +34,6 @@ export function openLiveSession(
   };
   const schedule = () => {
     if (signal.aborted) return;
-    connection?.abort();
     source?.close();
     source = undefined;
     window.clearTimeout(retry);
@@ -48,7 +45,7 @@ export function openLiveSession(
       if (!response.ok) return schedule();
       const status = await response.json();
       if (signal.aborted) return;
-      if (status.user?.id !== userId || status.mustChangePassword) return reset();
+      if (status.user?.id !== userId) return reset();
       connect();
     } catch {
       schedule();
@@ -59,14 +56,14 @@ export function openLiveSession(
     seen();
     const es = new EventSource(`/api/v1/events?userId=${userId}${desktop ? '&inbox=1' : ''}`);
     source = es;
-    connection = new AbortController();
     for (const type of ['ping', 'messages.new', 'messages.updated', 'account.status', 'followups.updated', 'drafts.updated']) {
       es.addEventListener(type, seen);
     }
     es.addEventListener('ready', () => { seen(); retries = 0; });
     // 关闭浏览器的自动重连，避免跳过身份检查。
     es.addEventListener('error', () => { if (source === es) schedule(); });
-    listen(es, connection.signal, retries > 0);
+    // 通知属于登录会话。网络重连时仍可点击，退出或换人时统一关闭。
+    listen(es, signal, retries > 0);
   };
   // 服务端每 25 秒发一次 ping，代理可能没有转发断开。
   const watchdog = window.setInterval(() => {

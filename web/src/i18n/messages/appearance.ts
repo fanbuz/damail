@@ -20,7 +20,7 @@ const zh = {
   desktop: '桌面通知',
   desktopHint: {
     default: '开启后，浏览器会询问是否允许显示新邮件的发件人和主题。',
-    granted: '已授权。保持页面打开，离开 DaMail 窗口时可收到收件箱新邮件提醒。',
+    granted: '已授权。保持 DaMail 打开，切到其他窗口时仅提醒收件箱中近 3 天的未读新邮件。',
     denied: '已拒绝。请在浏览器的网站设置中允许通知，然后重新开启。',
     unsupported: '此浏览器不支持桌面通知。',
     insecure: '请通过 HTTPS 或 localhost 打开 DaMail。',
@@ -57,7 +57,7 @@ const en: typeof zh = {
   desktop: 'Desktop notifications',
   desktopHint: {
     default: 'Turn on to ask for permission to show the sender and subject of new mail.',
-    granted: 'Permission granted. Keep DaMail open to get Inbox alerts while using another tab or window.',
+    granted: 'Permission granted. Keep DaMail open in the background to get alerts for new unread Inbox mail from the last 3 days.',
     denied: 'Permission denied. Allow notifications in your browser’s site settings, then turn this on again.',
     unsupported: 'This browser does not support desktop notifications.',
     insecure: 'Open DaMail over HTTPS or on localhost.',

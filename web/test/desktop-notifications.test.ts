@@ -52,6 +52,7 @@ test('前台和重复事件静默，后台单击通知聚焦并打开会话', as
     static requestPermission() {}
     constructor(title, options) {
       this.tag = options.tag;
+      this.renotify = options.renotify;
       shown.push(this);
     }
     close() { this.closed = true; }
@@ -72,6 +73,7 @@ test('前台和重复事件静默，后台单击通知聚焦并打开会话', as
   await Promise.all([receive(2), receive(2)]);
   assert.equal(shown.length, 1);
   assert.equal(shown[0].tag, 'damail-inbox:1');
+  assert.equal(shown[0].renotify, true);
   assert.notEqual(desktopKey(1), desktopKey(2));
   otherTabActive = true;
   await receive(2, 2);

@@ -120,9 +120,11 @@ Local development also works over `http://localhost` or `http://127.0.0.1`. Acce
 
 ## Desktop notifications
 
-Open DaMail over HTTPS or on `localhost`. In **General → Appearance**, turn on **Desktop notifications** and allow notifications in your browser. This setting is off by default and applies only to this browser.
+Open DaMail over HTTPS or on `localhost`. In **General → Appearance**, turn on **Desktop notifications** and allow notifications in your browser. The setting is off by default and saved separately for each user in this browser. Resetting the appearance leaves it unchanged.
 
-Keep a DaMail tab or PWA window open. When you switch away, new Inbox mail shows the sender and subject, with one summary for a batch. Click to open the conversation or Inbox. There is no background push after you close all DaMail windows and tabs.
+Keep a DaMail tab or PWA window open. When you switch away, DaMail alerts you only to new unread Inbox messages from the last 3 days. Initial sync and sync cursor resets are silent.
+
+An alert shows the sender and subject for a single message or a summary for a batch. Click it to open the conversation or Inbox. There is no background push after you close all DaMail windows and tabs.
 
 ## Backups
 

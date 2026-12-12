@@ -18,7 +18,7 @@ function browser() {
     close() { this.closed = true; }
   };
   let resets = 0;
-  openLiveSession(1, true, (es, signal) => { es.signal = signal; }, () => resets++);
+  openLiveSession(1, true, (es, signal, reconnect) => { es.signal = signal; es.reconnect = reconnect; }, () => resets++);
   return { sources, retry: () => retry?.(), change: () => window.dispatchEvent(change), resets: () => resets };
 }
 
@@ -44,11 +44,26 @@ test('自动重连先核对身份，换人或退出后不再订阅', async (t) =
     t.mock.method(globalThis, 'fetch', async () => Response.json({ user }));
     es.dispatchEvent(new Event('error'));
     assert.equal(es.closed, true);
-    assert.equal(es.signal.aborted, true);
+    assert.equal(es.signal.aborted, false);
     await tab.retry();
+    assert.equal(es.signal.aborted, user?.id !== 1);
     assert.equal(tab.sources.length, user?.id === 1 ? 2 : 1);
     assert.equal(tab.resets(), user?.id === 1 ? 0 : 1);
   }
+});
+
+test('重连沿用通知会话，退出才关闭已展示的通知', async (t) => {
+  const tab = browser();
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ user: { id: 1 } }));
+  const first = tab.sources[0];
+  assert.equal(first.reconnect, false);
+  first.dispatchEvent(new Event('error'));
+  await tab.retry();
+  assert.equal(tab.sources[1].reconnect, true);
+  assert.equal(tab.sources[1].signal, first.signal);
+  assert.equal(first.signal.aborted, false);
+  publishIdentity(null);
+  assert.equal(first.signal.aborted, true);
 });
 
 test('本页退出会取消已安排的重连', async () => {

@@ -70,7 +70,8 @@ export async function notifyInbox(userId: number, signal: AbortSignal, data: str
       localStorage.setItem(recentKey, JSON.stringify([id, ...recent.slice(0, 63)]));
       if (foreground || focused() || (await navigator.locks?.query())?.held?.some((lock) => lock.name === focusKey(userId))) return;
       if (signal.aborted) return;
-      const notification = new Notification(content.title, { body: content.body, tag: `damail-inbox:${userId}`, icon: '/icons/icon-192.png' });
+      const options = { body: content.body, tag: `damail-inbox:${userId}`, renotify: true, icon: '/icons/icon-192.png' };
+      const notification = new Notification(content.title, options);
       const close = () => notification.close();
       signal.addEventListener('abort', close, { once: true });
       notification.onclose = () => signal.removeEventListener('abort', close);

@@ -51,7 +51,8 @@ function ModeThumb({ mode }: { mode: ThemeMode }) {
   );
 }
 
-function DesktopNotifications({ enabled, userId }: { enabled: boolean; userId: number }) {
+function DesktopNotifications({ userId }: { userId: number }) {
+  const enabled = useDesktopNotifications(userId);
   const [permission, setPermission] = useState(desktopPermission);
   const [pending, setPending] = useState(false);
   useEffect(() => {
@@ -108,9 +109,8 @@ export function AppearancePage({ userId }: { userId: number }) {
   const size = useComponentSize();
   const glass = useGlass();
   const motion = useMotion();
-  const desktop = useDesktopNotifications(userId);
   const custom = !ACCENTS.some((a) => a.color === accent);
-  const changed = accent !== DEFAULT_ACCENT || mode !== 'system' || radius !== 'medium' || border !== 'normal' || size !== 'middle' || !glass || !motion || desktop;
+  const changed = accent !== DEFAULT_ACCENT || mode !== 'system' || radius !== 'medium' || border !== 'normal' || size !== 'middle' || !glass || !motion;
 
   return (
     <SettingsPage title={t.appearance.title} description={t.appearance.description}>
@@ -196,7 +196,7 @@ export function AppearancePage({ userId }: { userId: number }) {
             </span>
             <Switch checked={motion} onChange={setMotion} aria-label={t.appearance.motion} />
           </div>
-          <DesktopNotifications userId={userId} enabled={desktop} />
+          <DesktopNotifications userId={userId} />
         </div>
 
         {/* 预览：主题色、圆角、边框在按钮、开关、链接、标签上的样子 */}
@@ -222,7 +222,6 @@ export function AppearancePage({ userId }: { userId: number }) {
                 setComponentSize('middle');
                 setGlass(true);
                 setMotion(true);
-                setDesktopNotifications(userId, false);
               }}
             >
               {t.appearance.reset}

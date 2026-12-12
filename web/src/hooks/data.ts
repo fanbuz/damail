@@ -1,6 +1,6 @@
 import { openLiveSession } from '../lib/liveSession';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useEffectEvent } from 'react';
+import { useEffect, useEffectEvent, useRef } from 'react';
 import { useNavigate } from 'react-router';
 import { t } from '../i18n';
 import { desktopPermission, notifyInbox, trackForeground } from '../lib/desktopNotifications';
@@ -86,11 +86,15 @@ export function useDraftList(status: string) {
 export function useLiveEvents(userId: number) {
   const qc = useQueryClient();
   const desktop = useDesktopNotifications(userId) && desktopPermission() === 'granted';
+  const previousDesktop = useRef(desktop);
   const navigate = useNavigate();
   const onInbox = useEffectEvent((signal: AbortSignal, data: string) => {
     if (desktop) void notifyInbox(userId, signal, data, t, navigate);
   });
   useEffect(() => {
+    // 切换开关会替换连接。新连接就绪后补刷旧连接尚未刷新的查询和断开期间的变化。
+    const switched = previousDesktop.current !== desktop;
+    previousDesktop.current = desktop;
     const release = desktop ? trackForeground(userId) : undefined;
     let timer: number | undefined;
     const pending = new Set<string>();
@@ -104,7 +108,7 @@ export function useLiveEvents(userId: number) {
     };
 
     const stop = openLiveSession(userId, desktop, (es, signal, reconnect) => {
-      if (reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft'));
+      if (switched || reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft'));
       es.addEventListener('messages.new', (e) => {
         schedule('threads', 'thread', 'accounts', 'folders', 'stats');
         onInbox(signal, (e as MessageEvent).data);
