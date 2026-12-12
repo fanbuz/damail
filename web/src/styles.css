@@ -2030,6 +2030,19 @@ button.assistant-context:hover {
   border: 1px solid var(--ant-color-border);
   border-radius: var(--ant-border-radius-lg);
 }
+/* 尺寸沿用全局滚动条，但滑块比全局默认态深一档，不悬停也能看出框里还能滚动 */
+.account-scope::-webkit-scrollbar-thumb {
+  background-color: var(--ant-color-text-quaternary) !important;
+}
+.account-scope::-webkit-scrollbar-thumb:hover,
+.account-scope::-webkit-scrollbar-thumb:active {
+  background-color: var(--ant-color-text-tertiary) !important;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .account-scope {
+    scrollbar-color: var(--ant-color-text-quaternary) transparent !important;
+  }
+}
 @media (max-width: 575px) {
   .account-scope {
     grid-template-columns: minmax(0, 1fr);
