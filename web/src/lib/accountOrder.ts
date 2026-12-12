@@ -10,3 +10,10 @@ export function moveAccount<T>(list: T[], from: number, to: number): T[] {
   next.splice(to, 0, item);
   return next;
 }
+
+export function sortAccountsByName<T extends { id: number; name: string; email: string }>(list: T[], locale?: string): T[] {
+  const collator = new Intl.Collator(locale, { numeric: true });
+  return list
+    .slice()
+    .sort((a, b) => collator.compare(a.name, b.name) || collator.compare(a.email, b.email) || a.id - b.id);
+}

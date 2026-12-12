@@ -431,7 +431,9 @@ function Shell({ username }: { username: string }) {
     const lblsOpen = openKeys.includes('lbls') || selectedKey.startsWith('lbl:');
     const lblUnread = pinnedLabels.reduce((sum, l) => sum + labelCount(l.id).unread, 0);
     const count = (n: number, level: CountLevel = 'total') => (n > 0 ? <NavCount n={n} level={level} /> : null);
-    const group = (label: ReactNode, children: NonNullable<MenuProps['items']>) => [{ type: 'group' as const, label, children }];
+    const group = (label: ReactNode, children: NonNullable<MenuProps['items']>, key?: string) => [
+      { type: 'group' as const, ...(key ? { key } : {}), label, children },
+    ];
     const row = (text: string, extra: ReactNode) => (
       <Flex justify="space-between" align="center" gap={8}>
         <span>{text}</span>
@@ -512,7 +514,9 @@ function Shell({ username }: { username: string }) {
             })),
           ],
         },
-        ...(accountItems.length ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data ?? []} compact />), accountItems) : []),
+        ...(accountItems.length
+          ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data ?? []} compact />), accountItems, 'accounts')
+          : []),
       ],
       drafts: DRAFT_TABS.map((tab) => ({
         key: `/outbox?tab=${tab.key}`,
