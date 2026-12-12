@@ -9,6 +9,7 @@ import { ActionError } from './actions.js';
 import { labelNames } from './labels.js';
 import { publishTransfer } from './member-events.js';
 import type { Tx } from './member-lock.js';
+import { recordSecurityEvent } from './security-events.js';
 import { emitAccountTransfer } from './notify.js';
 import { invalidateAccounts, withAccountOwner } from './tenancy.js';
 
@@ -52,7 +53,7 @@ async function transferLabels(tx: Tx, ids: number[], from: number, to: number) {
 }
 
 /** 调用方持有成员变更锁和邮箱行锁。一次处理同一成员的全部待交接邮箱。 */
-export async function transferAccounts(tx: Tx, owned: Mailbox[], from: number, to: number): Promise<Transfer[]> {
+export async function transferAccounts(tx: Tx, owned: Mailbox[], from: number, to: number, actor: string): Promise<Transfer[]> {
   // 获取成员变更锁后重读，防止等待期间原成员已被重新启用。
   const source = await tx.query.users.findFirst({ where: eq(users.id, from), columns: { disabledAt: true } });
   if (!source?.disabledAt) throw new ActionError('source_member_active', 409);
@@ -88,16 +89,20 @@ export async function transferAccounts(tx: Tx, owned: Mailbox[], from: number, t
   await tx.execute(sql`UPDATE jobs j SET payload = jsonb_set(j.payload, '{userId}', to_jsonb(${to}::int))
     FROM messages m WHERE j.type = 'process_message' AND j.status IN ('queued', 'running')
     AND m.id = (j.payload->>'messageId')::bigint AND m.account_id = ANY(${mailboxIds})`);
-  for (const { id } of owned) await publishTransfer(tx, id, from, to);
+  for (const { id, email } of owned) {
+    await recordSecurityEvent(tx, from, actor, 'transfer_out', email);
+    await recordSecurityEvent(tx, to, actor, 'transfer_in', email);
+    await publishTransfer(tx, id, from, to);
+  }
   return owned.map((a) => ({ ...a, from, to }));
 }
 
-export async function transferAccount(tx: Tx, id: number, to: number) {
+export async function transferAccount(tx: Tx, id: number, to: number, actor: string) {
   const [account] = (await tx.execute<Mailbox & { user_id: number }>(sql`
     SELECT id, email, user_id FROM accounts WHERE id = ${id} FOR UPDATE
   `)).rows;
   if (!account) throw new ActionError('account_not_found', 404);
-  const [transfer] = await transferAccounts(tx, [{ id, email: account.email }], account.user_id, to);
+  const [transfer] = await transferAccounts(tx, [{ id, email: account.email }], account.user_id, to, actor);
   return transfer!;
 }
 

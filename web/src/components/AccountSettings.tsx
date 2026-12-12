@@ -1,4 +1,5 @@
 import { myIdentities } from '../api/sso';
+import { SecurityEvents } from './SecurityEvents';
 import { MySsoIdentities } from './SsoIdentities';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Form, Input, Modal } from 'antd';
@@ -10,7 +11,7 @@ import { horizontalForm, tip } from '../lib/form';
 type Values = { username: string; currentPassword: string; newPassword?: string; confirmPassword?: string };
 
 /** 修改登录用户名 / 密码。改密码后其他设备上的登录会失效 */
-export function AccountSettingsModal({ open, username, onClose }: { open: boolean; username: string; onClose: () => void }) {
+export function AccountSettingsModal({ userId, open, username, onClose }: { userId: number; open: boolean; username: string; onClose: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const identities = useQuery({ queryKey: ['sso-my-identities'], queryFn: myIdentities, enabled: open });
@@ -96,6 +97,7 @@ export function AccountSettingsModal({ open, username, onClose }: { open: boolea
         <button type="submit" hidden />
       </Form>}
       <MySsoIdentities showPasswordHint />
+      {open && <SecurityEvents userId={userId} history />}
     </Modal>
   );
 }

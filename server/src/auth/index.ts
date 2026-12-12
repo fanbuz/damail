@@ -97,7 +97,7 @@ export function remember(userId: number, u: SessionState) {
 }
 
 const loadSessionState = (userId: number) =>
-  db.query.users.findFirst({ where: eq(users.id, userId), columns: { passwordHash: true, sessionEpoch: true, disabledAt: true, breakGlass: true } });
+  db.query.users.findFirst({ where: eq(users.id, userId), columns: { passwordHash: true, sessionEpoch: true, disabledAt: true, breakGlass: true, unclaimed: true } });
 
 /**
  * 签发前重读会话状态。刚验证过本地密码时可用最新纪元签发，前提是密码哈希仍相同。
@@ -119,6 +119,12 @@ export async function issueSession(c: Context, verified: { id: number; passwordH
   const expiresAt = Math.min(localExpiry, session?.expiresAt.getTime() ?? localExpiry);
   const maxAge = Math.floor((expiresAt - now) / 1000);
   if (maxAge <= 0) return false;
+  if (user.unclaimed) {
+    const [claimed] = await db.update(users).set({ unclaimed: false }).where(and(
+      eq(users.id, userId), eq(users.sessionEpoch, user.sessionEpoch), isNull(users.disabledAt),
+    )).returning({ id: users.id });
+    if (!claimed) return false;
+  }
   remember(userId, user);
   const token = signSession({ uid: userId, exp: Math.floor(expiresAt / 1000), pv: sessionVersion(user), ...(ssoSessionId ? { ssoSessionId } : {}) } satisfies SessionPayload);
   setCookie(c, COOKIE, token, {

@@ -636,9 +636,21 @@ export class ApiError extends Error {
   }
 }
 
+export function ssoErrorMessage(code?: string) {
+  const messages: Record<string, string> = {
+    ...t.sso.errors,
+    break_glass_protected: t.members.breakGlassProtected, last_login_method: t.sso.lastLoginMethod,
+    last_admin: t.sso.lastAdmin, identity_already_bound: t.sso.identityTaken,
+    provider_identity_immutable: t.sso.providerImmutable, identity_bind_requires_unclaimed: t.sso.prebindHint,
+    client_secret_decision_required: t.sso.secretRequiredOnChange, invalid_session_max_age: t.sso.sessionMaxAgeInvalid,
+    identity_management_failed: t.sso.failed, sso_failed: t.sso.failed,
+  };
+  return code && Object.hasOwn(messages, code) ? messages[code] : undefined;
+}
+
 function responseError(status: number, error: unknown, fallback: string) {
   const code = typeof error === 'string' ? error : undefined;
-  const message = status === 403 && code === 'admin_required' ? t.common.adminRequired : code || fallback;
+  const message = status === 403 && code === 'admin_required' ? t.common.adminRequired : ssoErrorMessage(code) || code || fallback;
   return new ApiError(message, status, code);
 }
 
@@ -803,7 +815,7 @@ export type ProxyTestResult = { ok: true; ms: number } | { ok: false; error: str
 export type UserRole = 'admin' | 'member';
 export type CurrentUser = { id: number; username: string; locale: Locale; role: UserRole };
 export type AuthStatus = { needsSetup: boolean; user: CurrentUser | null; multiUser: boolean; mustChangePassword?: boolean };
-export type AdminUser = CurrentUser & { breakGlass: boolean; disabled: boolean; createdAt: string; accountCount: number; canResetPassword?: boolean };
+export type AdminUser = CurrentUser & { canPrebind: boolean; breakGlass: boolean; disabled: boolean; createdAt: string; accountCount: number; canResetPassword?: boolean };
 
 type CreateUser = { username: string; password: string; role?: UserRole };
 type UpdateUser = { role?: UserRole; disabled?: boolean };

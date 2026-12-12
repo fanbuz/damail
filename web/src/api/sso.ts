@@ -19,7 +19,7 @@ export const testIdentityProvider = (id: number) => api<{ ok: boolean; signingKe
 export const getSsoPolicy = () => api<SsoPolicy>(`${ROOT}/policy`);
 export const saveSsoPolicy = (body: SsoPolicy) => api<SsoPolicy>(`${ROOT}/policy`, { method: 'PUT', body });
 export const listIdentities = () => api<{ items: Identity[] }>(`${ROOT}/identities`);
-export const myIdentities = () => api<{ items: Identity[]; hasPassword: boolean }>('/api/auth/sso/identities');
+export const myIdentities = () => api<{ items: Identity[]; hasPassword: boolean; breakGlass: boolean }>('/api/auth/sso/identities');
 export const linkIdentity = (slug: string) => api<{ url: string }>(`/api/auth/sso/${slug}/link/start?redirect=/settings/identities`, { method: 'POST' });
 export const prebindIdentity = (userId: number, body: { providerId: number; subject: string }) => api<Identity>(`${ROOT}/users/${userId}/identities`, { method: 'POST', body });
 export const unlinkIdentity = (id: number, userId?: number) => api<void>(userId ? `${ROOT}/users/${userId}/identities/${id}` : `/api/auth/sso/identities/${id}`, { method: 'DELETE' });

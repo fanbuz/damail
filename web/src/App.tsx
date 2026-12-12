@@ -81,7 +81,7 @@ export function App() {
       <Route path="/ai/channels" element={<Navigate to="/notify/channels" replace />} />
       <Route path="/settings/rules" element={<Navigate to="/ai/rules" replace />} />
       <Route path="/settings/audit" element={<Navigate to="/audit" replace />} />
-      <Route element={<AppLayout username={user.username} isAdmin={isAdmin} />}>
+      <Route element={<AppLayout userId={user.id} username={user.username} isAdmin={isAdmin} />}>
         <Route path="/" element={<OverviewPage username={user.username} />} />
         <Route path="/mail" element={<MailPage />} />
         <Route path="/outbox" element={<OutboxPage />} />

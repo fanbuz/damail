@@ -4,6 +4,7 @@ import { Hono, type Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { disconnectUserStreams, issueSession, reissueSession, lockVerifiedSession, readSession, readSsoSessionId, requireSession, SESSION_TTL, type AppEnv } from '../auth/index.js';
+import { L } from '../i18n/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { audit } from '../lib/audit.js';
@@ -60,7 +61,15 @@ export const ssoRoutes = new Hono<AppEnv>()
   .onError((error, c) => {
     const code = error instanceof SsoError ? error.code : 'sso_failed';
     audit('anonymous', 'auth.sso_failed', { detail: { reason: code, provider: c.req.param('slug') } });
-    return c.json({ error: code }, error instanceof SsoError ? error.status : 400);
+    const status = error instanceof SsoError ? error.status : 400;
+    if (c.req.path.endsWith('/callback') && c.req.header('accept')?.includes('text/html')) {
+      const title = L('单点登录失败', 'Single sign-on failed');
+      const tip = L('请重新登录。若问题持续，请将错误码提供给管理员。', 'Try signing in again. If this continues, share the error code with your administrator.');
+      const safeCode = /^[a-z_]+$/.test(code) ? code : 'sso_failed';
+      return c.html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title>
+        <main><h1>${title}</h1><p>${tip}</p><p><code>${safeCode}</code></p><a href="/">${L('返回首页', 'Return home')}</a></main>`, status);
+    }
+    return c.json({ error: code }, status);
   })
   .get('/providers', async (c) => c.json(await db.select({ slug: identityProviders.slug, name: identityProviders.name }).from(identityProviders).where(eq(identityProviders.enabled, true))))
   .get('/policy', async (c) => c.json({ disableMemberPassword: (await getSsoPolicy()).disableMemberPassword }))
@@ -68,7 +77,7 @@ export const ssoRoutes = new Hono<AppEnv>()
     const items = await db.select({ id: userIdentities.id, providerId: userIdentities.providerId, subject: userIdentities.subject, email: userIdentities.email, name: identityProviders.name, slug: identityProviders.slug, lastLoginAt: userIdentities.lastLoginAt })
       .from(userIdentities).innerJoin(identityProviders, eq(identityProviders.id, userIdentities.providerId)).where(eq(userIdentities.userId, c.var.auth.userId));
     const user = await db.query.users.findFirst({ where: eq(users.id, c.var.auth.userId) });
-    return c.json({ items, hasPassword: user ? hasPassword(user) : false });
+    return c.json({ items, breakGlass: !!user?.breakGlass, hasPassword: user ? hasPassword(user) : false });
   })
   .delete('/identities/:id', requireSession(), async (c) => {
     const id = z.coerce.number().int().positive().parse(c.req.param('id'));

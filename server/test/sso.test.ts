@@ -76,6 +76,7 @@ test('Authorization Code + PKCE creates JIT member and signs existing session; n
   const status = await (await json(member, '/api/auth/status')).json(); memberId = status.user.id; assert.equal(status.user.role, 'member');
   const user = await env.db.query.users.findFirst({ where: eq(env.schema.users.id, memberId) }); assert.match(user!.passwordHash, /^sso!/);
   assert.equal(user!.mustChangePassword, false);
+  assert.equal((await (await json(member, '/api/admin/ai/analysis')).json()).enabled, false);
   const reset = await json(admin, `/api/admin/users/${memberId}/reset-password`, 'POST', { password: PASSWORD });
   assert.equal(reset.status, 409);
   assert.deepEqual(await reset.json(), { error: 'password_login_disabled' });
@@ -330,9 +331,8 @@ test('active linking is session-bound, does not grant roles, and supports safe u
 });
 test('unlink keeps the current SSO expiry or ends the session when its identity is removed', async () => {
   const bind = async (subject: string) => {
-    const response = await json(admin, `/api/admin/sso/users/${env.users.bob.id}/identities`, 'POST', { providerId, subject });
-    assert.equal(response.status, 201);
-    return (await response.json()).id;
+    const [row] = await env.db.insert(env.schema.userIdentities).values({ userId: env.users.bob.id, providerId, subject }).returning();
+    return row!.id;
   };
   const currentId = await bind('bob-current-sso');
   const otherId = await bind('bob-other-sso');
@@ -364,7 +364,11 @@ test('groups synchronize roles; last active administrator cannot be demoted', as
   await updateProvider({ adminGroups: ['admins'] });
   idp.state.claims = { groups: ['admins'] }; const b = new Browser(env.base); assert.equal((await sso(b)).status, 303); assert.equal((await (await json(b, '/api/auth/status')).json()).user.role, 'admin');
   idp.state.claims = { groups: [] }; assert.equal((await sso(b)).status, 303); assert.equal((await (await json(b, '/api/auth/status')).json()).user.role, 'member');
-  assert.equal((await json(admin, `/api/admin/sso/users/${env.users.alice.id}/identities`, 'POST', { providerId, subject: 'alice-idp' })).status, 201);
+  const blocked = await json(admin, `/api/admin/sso/users/${env.users.alice.id}/identities`, 'POST', { providerId, subject: 'alice-idp' });
+  assert.equal(blocked.status, 409);
+  assert.equal((await blocked.json()).error, 'identity_bind_requires_unclaimed');
+  idp.state.claims = { sub: 'alice-idp' };
+  assert.equal((await admin.request(await begin(admin, true))).status, 303);
   idp.state.claims = { sub: 'alice-idp', groups: [] }; assert.equal((await sso()).status, 409);
   const alice = await env.db.query.users.findFirst({ where: eq(env.schema.users.id, env.users.alice.id) }); assert.equal(alice!.role, 'admin');
   idp.reset(); await updateProvider({ adminGroups: [] });
@@ -469,8 +473,7 @@ test('backchannel sid-only logout and malformed signed claims', async () => {
 });
 test('成员禁用密码登录时，SSO 内修改本地密码仍受原会话期限和登出约束', async () => {
   const subject = 'bob-password-change';
-  const bound = await json(admin, `/api/admin/sso/users/${env.users.bob.id}/identities`, 'POST', { providerId, subject });
-  assert.equal(bound.status, 201);
+  await env.db.insert(env.schema.userIdentities).values({ userId: env.users.bob.id, providerId, subject });
   try {
     await updateProvider({ sessionMaxAgeSec: 300 });
     assert.equal((await json(admin, '/api/admin/sso/policy', 'PUT', { disableMemberPassword: true })).status, 200);

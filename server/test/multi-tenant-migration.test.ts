@@ -101,7 +101,7 @@ async function verifySsoSessionMaxAgeColumn() {
   assert.deepEqual(rows, [{ data_type: 'integer', is_nullable: 'YES', column_default: null }]);
 }
 
-test('0029 → 0034 单用户存量数据、凭证范围与设置升级后保持一致，重复启动幂等', async () => {
+test('0029 → 0035 单用户存量数据、凭证范围与设置升级后保持一致，重复启动幂等', async () => {
   const { keys, token } = await legacy(true);
   const { PgAdapter } = await import('../src/oauth/adapter.js');
   const grants = [{ id: 'old-grant', accountIds: null }, { id: 'old-grant-selected', accountIds: [2] }];
@@ -186,7 +186,7 @@ test('0034 写入迁移记录失败时，0030 起的变更一起回滚，解除�
   await verifyOwnership();
 });
 
-test('0023 → 0034 直接升级到最新版，旧密码指纹会话仍有效', async () => {
+test('0023 → 0035 直接升级到最新版，旧密码指纹会话仍有效', async () => {
   const { token } = await legacy(true, 23);
   await database.runMigrations();
   await verifyOwnership();
@@ -197,7 +197,7 @@ test('0023 → 0034 直接升级到最新版，旧密码指纹会话仍有效', 
   assert.deepEqual(await state.json(), { needsSetup: false, multiUser: false, user: { id: 1, username: 'legacy', locale: 'en', role: 'admin' } });
 });
 
-test('0033 → 0034 存量身份源沿用默认有效期，已有 SSO 会话原样保留', async () => {
+test('0033 → 0035 存量身份源沿用默认有效期，已有 SSO 会话原样保留', async () => {
   const { token } = await legacy(true);
   await migrateToVersion(33);
   const { rows: [provider] } = await database.pool.query(`
@@ -217,6 +217,20 @@ test('0033 → 0034 存量身份源沿用默认有效期，已有 SSO 会话原�
   const ssoToken = crypto.signSession({ ...payload, ssoSessionId: 'legacy-sso' });
   const response = await app.request('/api/v1/accounts', { headers: { cookie: `dm_session=${ssoToken}` } });
   assert.equal(response.status, 200);
+});
+
+test('0034 → 0035 保留已有用户、个人偏好和会话，重复迁移不改变安全记录', async () => {
+  const { token } = await legacy(true);
+  await migrateToVersion(34);
+  const before = await database.pool.query('SELECT * FROM user_settings ORDER BY key');
+  await database.runMigrations();
+  assert.equal((await database.pool.query('SELECT unclaimed FROM users')).rows[0].unclaimed, false);
+  await database.pool.query("INSERT INTO security_events(user_id,actor,event) VALUES (1,'operator','enabled')");
+  await database.runMigrations();
+  assert.deepEqual((await database.pool.query('SELECT * FROM user_settings ORDER BY key')).rows, before.rows);
+  const res = await app.request('/api/auth/security-events', { headers: { cookie: `dm_session=${token}` } });
+  assert.equal(res.status, 200);
+  assert.equal((await res.json() as { items: unknown[] }).items.length, 1);
 });
 
 test('零用户但存在旧数据时迁移成功，setup 原样认领并收紧 NOT NULL', async () => {

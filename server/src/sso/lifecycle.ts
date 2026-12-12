@@ -57,13 +57,13 @@ export async function setMemberAccess(tx: Tx, id: number, change: { disabled?: b
 type RemovalChoice = { transferAccountsTo: number } | { deleteAccounts: true };
 type RemovedResources = { owned: { id: number }[]; attachments: { id: number }[] };
 
-export async function removeMemberInTransaction(tx: Tx, id: number, choice?: RemovalChoice) {
+export async function removeMemberInTransaction(tx: Tx, id: number, actor: string, choice?: RemovalChoice) {
   // 锁住级联父行，清点后不会再插入新邮箱或草稿附件。
   await tx.execute(sql`SELECT 1 FROM users WHERE id = ${id} FOR UPDATE`);
   const owned = (await tx.execute<{ id: number; email: string }>(sql`SELECT id, email FROM accounts WHERE user_id = ${id} ORDER BY id FOR UPDATE`)).rows;
   if (owned.length && !choice) return { blocked: owned };
   const transfers = choice && 'transferAccountsTo' in choice
-    ? await transferAccounts(tx, owned, id, choice.transferAccountsTo) : [];
+    ? await transferAccounts(tx, owned, id, choice.transferAccountsTo, actor) : [];
   const attachments = await tx.select({ id: drafts.id }).from(drafts).innerJoin(accounts, eq(accounts.id, drafts.accountId)).where(eq(accounts.userId, id));
   const identities = await tx.select().from(userIdentities).where(eq(userIdentities.userId, id));
   if (identities.length) await tx.insert(ssoRevokedSubjects).values(identities.map((identity) => ({

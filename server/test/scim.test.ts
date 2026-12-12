@@ -43,6 +43,13 @@ test('SCIM preprovisioned account matches first SSO by subject with JIT disabled
   const callback = await b.request(authorize.headers.get('location')!); assert.equal(callback.status, 303, await callback.text());
   const u = (await (await b.request('/api/auth/status')).json()).user; assert.equal(String(u.id), userId);
 });
+test('首次登录后拒绝改写同步标识，个人自动分析默认关闭', async () => {
+  const changed = await request(`/Users/${userId}`, 'PATCH', patch([{ op: 'replace', path: 'externalId', value: 'replacement' }]));
+  assert.equal(changed.status, 409);
+  assert.equal((await changed.json()).detail, 'identity_bind_requires_unclaimed');
+  const setting = await env.db.query.userSettings.findFirst({ where: eq(env.schema.userSettings.userId, Number(userId)) });
+  assert.equal(setting?.value.analysisEnabled, false);
+});
 test('GET, pagination, userName/externalId filters and uniqueness', async () => {
   assert.equal((await request(`/Users/${userId}`)).status, 200);
   for (const filter of ['userName eq "PROVISIONED"', 'externalId eq "hr-1"']) { const list = await (await request(`/Users?filter=${encodeURIComponent(filter)}`)).json(); assert.equal(list.totalResults, 1); }

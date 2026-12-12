@@ -9,9 +9,9 @@ export async function getSsoPolicy(client: typeof db | Tx = db): Promise<SsoPoli
   const row = await client.query.settings.findFirst({ where: eq(settings.key, 'sso_policy') });
   return ssoPolicyInput.parse(row?.value ?? {});
 }
-export async function saveSsoPolicy(input: unknown) {
+export async function saveSsoPolicy(input: unknown, client: typeof db | Tx = db) {
   const value = ssoPolicyInput.parse(input);
-  await db.insert(settings).values({ key: 'sso_policy', value }).onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
+  await client.insert(settings).values({ key: 'sso_policy', value }).onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
   return value;
 }
 export const hasPassword = (user: { passwordHash: string }) => /^scrypt\$[^$]+\$[^$]+$/.test(user.passwordHash);

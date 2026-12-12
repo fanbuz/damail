@@ -68,6 +68,7 @@ import { accountIconDomain, colorFor, folderLabel, sortFolders } from '../lib/fo
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
 import { labelHasName, labelName } from './Labels';
+import { SecurityEvents } from './SecurityEvents';
 import { AccountSettingsModal } from './AccountSettings';
 import { ASSISTANT_EXPANDED_KEY, Assistant, preloadAssistant, readAssistantPref, writeAssistantPref } from './Assistant';
 import { ComposeProvider, useCompose } from './Compose';
@@ -220,15 +221,15 @@ const STATUS_TOKEN: Record<Exclude<AccountSummary['status'], 'idle'>, 'colorPrim
   disabled: 'colorTextQuaternary',
 };
 
-export function AppLayout({ username, isAdmin }: { username: string; isAdmin: boolean }) {
+export function AppLayout({ userId, username, isAdmin }: { userId: number; username: string; isAdmin: boolean }) {
   return (
     <ComposeProvider>
-      <Shell username={username} isAdmin={isAdmin} />
+      <Shell userId={userId} username={username} isAdmin={isAdmin} />
     </ComposeProvider>
   );
 }
 
-function Shell({ username, isAdmin }: { username: string; isAdmin: boolean }) {
+function Shell({ userId, username, isAdmin }: { userId: number; username: string; isAdmin: boolean }) {
   useLiveEvents();
   const compose = useCompose();
   const pending = usePendingDrafts();
@@ -1037,7 +1038,8 @@ function Shell({ username, isAdmin }: { username: string; isAdmin: boolean }) {
       </Layout.Content>
       <Assistant open={assistantOpen} expanded={assistantExpanded} username={username} onClose={() => setAssistantOpen(false)} onExpand={expandAssistant} />
       <NavContextMenu target={navMenu} onClose={closeNavMenu} />
-      <AccountSettingsModal open={settingsOpen} username={username} onClose={() => setSettingsOpen(false)} />
+      <SecurityEvents key={userId} userId={userId} />
+      <AccountSettingsModal userId={userId} open={settingsOpen} username={username} onClose={() => setSettingsOpen(false)} />
     </Layout>
   );
 }

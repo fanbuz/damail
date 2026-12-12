@@ -20,6 +20,7 @@ const EVENT_LABELS = () => ({
   'draft.sent': L('邮件已发送', 'Mail sent'),
   'draft.failed': L('邮件发送失败', 'Mail failed to send'),
   'followup.due': L('跟进提醒到期，发出的邮件还没有回复', 'Follow-up due: no reply to a sent message yet'),
+  'security.account': L('账户安全变更', 'Account security changes'),
   'account.transfer': L('邮箱过户', 'Mailbox transfer'),
   'account.error': L('邮箱账户连接异常', 'Mailbox connection problem'),
   [BREAK_GLASS_LOGIN]: L('应急管理员登录', 'Break-glass administrator sign-in'),
@@ -234,7 +235,8 @@ registerJob(
       return { skipped: L('邮箱已移交或删除', 'Mailbox transferred or deleted') };
     }
     // 入队后管理员可能已降级，或已取消订阅。每次投递前按当前权限复核。
-    if (notice.event === BREAK_GLASS_LOGIN && (!ch.events.includes(notice.event) || (await activeUser(ch.userId))?.role !== 'admin')) {
+    if ((notice.event === 'security.account' && !ch.events.includes(notice.event)) ||
+      notice.event === BREAK_GLASS_LOGIN && (!ch.events.includes(notice.event) || (await activeUser(ch.userId))?.role !== 'admin')) {
       return { skipped: L('安全事件订阅已失效', 'Security event subscription is no longer active') };
     }
     await sendToChannel(ch, notice);

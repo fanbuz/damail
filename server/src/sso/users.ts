@@ -3,7 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { and, eq, isNull, lt, ne, sql } from 'drizzle-orm';
 import { disconnectUserStreams } from '../auth/index.js';
 import { db } from '../db/index.js';
-import { users } from '../db/schema.js';
+import { initializeMember } from '../services/member-defaults.js';
+import { recordSecurityEvent } from '../services/security-events.js';
+import { accounts, users } from '../db/schema.js';
 import { identityProviders, ssoRevokedSubjects, ssoSessions, userIdentities, type IdentityProvider } from './schema.js';
 import { claimAt, SsoError } from './oidc.js';
 import { getSsoPolicy, hasPassword } from './settings.js';
@@ -13,8 +15,28 @@ import { userLock, type Tx } from '../services/member-lock.js';
 export { userLock, type Tx } from '../services/member-lock.js';
 export const unusablePassword = () => `sso!${randomBytes(32).toString('base64url')}`;
 
+export async function hasAvailableAdmin(tx: Tx, excluding: { userId?: number; providerId?: number; identityId?: number }) {
+  const admins = await tx.select({ passwordHash: users.passwordHash, identity: identityProviders.id, breakGlass: users.breakGlass })
+    .from(users).leftJoin(userIdentities, and(eq(userIdentities.userId, users.id),
+      excluding.identityId ? ne(userIdentities.id, excluding.identityId) : undefined))
+    .leftJoin(identityProviders, and(eq(identityProviders.id, userIdentities.providerId), eq(identityProviders.enabled, true),
+      excluding.providerId ? ne(identityProviders.id, excluding.providerId) : undefined))
+    .where(and(eq(users.role, 'admin'), isNull(users.disabledAt), excluding.userId ? ne(users.id, excluding.userId) : undefined));
+  return admins.some((u) => hasPassword(u) || (!u.breakGlass && u.identity !== null));
+}
+
+export async function assertPrebindAllowed(tx: Tx, userId: number) {
+  // 与首次登录及邮箱外键插入互斥，避免检查后账户已被认领。
+  const [user] = await tx.select().from(users).where(eq(users.id, userId)).for('update');
+  if (!user) throw new SsoError('user_not_found', 404);
+  if (user.breakGlass) throw new SsoError('break_glass_protected', 409);
+  if (!user.disabledAt && (!user.unclaimed || await tx.$count(accounts, eq(accounts.userId, userId)))) {
+    throw new SsoError('identity_bind_requires_unclaimed', 409);
+  }
+}
+
 export async function protectLastAdmin(tx: Tx, user: typeof users.$inferSelect) {
-  if (user.role === 'admin' && !user.disabledAt && await tx.$count(users, and(eq(users.role, 'admin'), isNull(users.disabledAt))) <= 1) throw new SsoError('last_admin', 409);
+  if (user.role === 'admin' && !user.disabledAt && !await hasAvailableAdmin(tx, { userId: user.id })) throw new SsoError('last_admin', 409);
 }
 const revokedSubject = (providerId: number, subject: string) =>
   and(eq(ssoRevokedSubjects.providerId, providerId), eq(ssoRevokedSubjects.subjectHash, sha256(subject)));
@@ -67,7 +89,7 @@ export async function resolveSsoUser(p: IdentityProvider, claims: Record<string,
         if (await tx.$count(users, sql`lower(${users.username}) = lower(${username})`)) continue;
         const [created] = await tx.insert(users).values({ username, passwordHash: unusablePassword(), role: mappedRole ?? p.defaultRole })
           .onConflictDoNothing({ target: users.username }).returning();
-        if (created) { user = created; break; }
+        if (created) { await initializeMember(tx, created.id); user = created; break; }
       }
       if (!user) throw new SsoError('username_exhausted', 409);
     }
@@ -87,6 +109,7 @@ export async function resolveSsoUser(p: IdentityProvider, claims: Record<string,
     const bound = await bindIdentity(tx, user.id, p.id, subject, email);
     await tx.update(userIdentities).set({ email, ...(!linkUserId ? { lastLoginAt: new Date() } : {}) }).where(eq(userIdentities.id, bound.id));
     if ('session' in flow) {
+      if (user.unclaimed) await tx.update(users).set({ unclaimed: false }).where(eq(users.id, user.id));
       await tx.delete(ssoSessions).where(lt(ssoSessions.expiresAt, new Date()));
       await tx.insert(ssoSessions).values({ ...flow.session, userId: user.id, providerId: p.id, subject });
     }
@@ -99,6 +122,7 @@ export async function assertCanUnlink(tx: Tx, userId: number, excluding: { ident
   const user = await tx.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw new SsoError('user_not_found', 404);
   if (user.breakGlass) throw new SsoError('break_glass_protected', 409);
+  if (user.role === 'admin' && !user.disabledAt && !await hasAvailableAdmin(tx, excluding)) throw new SsoError('last_admin', 409);
   const policy = await getSsoPolicy(tx);
   if (hasPassword(user) && (user.role === 'admin' || !policy.disableMemberPassword)) return;
   const others = await tx.select({ id: userIdentities.id }).from(userIdentities)
@@ -108,12 +132,13 @@ export async function assertCanUnlink(tx: Tx, userId: number, excluding: { ident
       excluding.providerId ? ne(userIdentities.providerId, excluding.providerId) : undefined));
   if (!others.length) throw new SsoError('last_login_method', 409);
 }
-export async function unlinkIdentity(id: number, userId: number, verify?: (tx: Tx) => Promise<boolean>) {
+export async function unlinkIdentity(id: number, userId: number, verify: (tx: Tx) => Promise<boolean | string>) {
   const result = await db.transaction(async (tx) => {
     await userLock(tx);
+    const actor = await verify(tx);
+    if (!actor) throw new SsoError('link_session_changed', 403);
     const target = await tx.query.users.findFirst({ where: eq(users.id, userId) });
     if (target?.breakGlass) throw new SsoError('break_glass_protected', 409);
-    if (verify && !(await verify(tx))) throw new SsoError('link_session_changed', 403);
     const [identity] = await tx.select().from(userIdentities).where(and(eq(userIdentities.id, id), eq(userIdentities.userId, userId)));
     if (!identity) throw new SsoError('identity_not_found', 404);
     await assertCanUnlink(tx, identity.userId, { identityId: id });
@@ -122,6 +147,7 @@ export async function unlinkIdentity(id: number, userId: number, verify?: (tx: T
     await tx.delete(ssoSessions).where(and(eq(ssoSessions.providerId, identity.providerId), eq(ssoSessions.subject, identity.subject)));
     // 解绑之后撤销旧 SSO 会话，不能靠已解绑身份继续访问。
     const [user] = await tx.update(users).set({ sessionEpoch: sql`${users.sessionEpoch} + 1` }).where(eq(users.id, identity.userId)).returning();
+    if (typeof actor === 'string') await recordSecurityEvent(tx, userId, actor, 'identity_unbound');
     return { identity, user: user! };
   });
   disconnectUserStreams(userId, 'sessions');

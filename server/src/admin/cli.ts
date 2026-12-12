@@ -127,6 +127,14 @@ export async function runAdminCli(args: string[], options: Options = {}): Promis
           const { claimLegacy } = await import('../services/claim-legacy.js');
           await claimLegacy(tx, user!.id);
         }
+        if (existing) {
+          const { recordSecurityEvent } = await import('../services/security-events.js');
+          await recordSecurityEvent(tx, existing.id, 'cli', 'password_reset');
+          if (existing.disabledAt) await recordSecurityEvent(tx, existing.id, 'cli', 'enabled');
+        } else if (await tx.$count(users) > 1) {
+          const { initializeMember } = await import('../services/member-defaults.js');
+          await initializeMember(tx, user!.id);
+        }
         await record(tx, user!.id, { created: !existing, keepCredentials });
         await publishMemberEvent(tx, 'recover', user!.id);
         return !existing;

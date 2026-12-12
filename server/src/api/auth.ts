@@ -1,12 +1,12 @@
 import { recordBreakGlassLogin } from '../services/break-glass-login.js';
 import { ssoLogoutUrl } from '../sso/routes.js';
 import { passwordLoginAllowed } from '../sso/settings.js';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, lt, sql } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { clearSession, disconnectUserStreams, issueSession, reissueSession, passwordChangeRequired, readSession, requireSession, revokeSessions, verifiedSessionUser, type AppEnv } from '../auth/index.js';
 import { db } from '../db/index.js';
-import { users } from '../db/schema.js';
+import { securityEvents, users } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
 import { attemptKeys, attemptSucceeded, tryBeginAttempt } from '../auth/password-attempts.js';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
@@ -60,6 +60,21 @@ export async function confirmCurrentPassword(c: Context, user: { id: number; pas
 }
 
 export const authRoutes = new Hono<AppEnv>()
+  .get('/security-events', requireSession(), async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const { before, unread } = z.object({ before: z.coerce.number().int().positive().optional(), unread: z.literal('1').optional() }).parse(c.req.query());
+    const items = await db.select().from(securityEvents).where(and(
+      eq(securityEvents.userId, c.var.auth.userId), before ? lt(securityEvents.id, before) : undefined,
+      unread ? isNull(securityEvents.readAt) : undefined,
+    )).orderBy(desc(securityEvents.id)).limit(50);
+    return c.json({ items });
+  })
+  .post('/security-events/:id/read', requireSession(), async (c) => {
+    const id = z.coerce.number().int().positive().max(2147483647).parse(c.req.param('id'));
+    const [row] = await db.update(securityEvents).set({ readAt: sql`coalesce(${securityEvents.readAt}, now())` })
+      .where(and(eq(securityEvents.id, id), eq(securityEvents.userId, c.var.auth.userId))).returning({ id: securityEvents.id });
+    return row ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404);
+  })
   .get('/status', async (c) => {
     const [{ count }] = await db.select({ count: sql<number>`count(*)::int` }).from(users);
     const uid = await readSession(c);

@@ -11,7 +11,9 @@ import { SsoError } from './oidc.js';
 import { scimTokens, scimUsers, userIdentities } from './schema.js';
 import { applyScimPatch, identitySchema, pagination, parseFilter, parseScimUser, SCIM_ERROR, SCIM_IDENTITY, SCIM_LIST, SCIM_USER, ScimError, userSchema, type ScimInput } from './scim-protocol.js';
 import { getSsoPolicy } from './settings.js';
-import { bindIdentity, protectLastAdmin, unusablePassword, userLock, type Tx } from './users.js';
+import { initializeMember } from '../services/member-defaults.js';
+import { recordSecurityEvent } from '../services/security-events.js';
+import { assertPrebindAllowed, bindIdentity, protectLastAdmin, unusablePassword, userLock, type Tx } from './users.js';
 type ScimPrincipal = { id: number; providerId: number };
 type ScimEnv = { Variables: { scim: ScimPrincipal } };
 
@@ -41,12 +43,16 @@ async function owned(tx: Tx, providerId: number, id: number) {
   if (!row) throw new ScimError(404, 'User not found');
   return row;
 }
-async function applySubject(tx: Tx, providerId: number, id: number, input: ScimInput, role: 'admin' | 'member' = 'member') {
+async function applySubject(tx: Tx, token: ScimPrincipal, id: number, input: ScimInput, role: 'admin' | 'member' = 'member') {
+  const { providerId } = token;
   const subject = input[SCIM_IDENTITY]?.subject;
   if (!subject) return;
   const [current] = await tx.select().from(userIdentities).where(and(eq(userIdentities.providerId, providerId), eq(userIdentities.userId, id)));
   if (current && current.subject !== subject) throw new ScimError(409, 'OIDC subject is immutable; use identity management', 'mutability');
   if (!current && role === 'admin') throw new ScimError(403, 'An administrator must bind this identity');
+  if (current) return;
+  await assertPrebindAllowed(tx, id);
+  await recordSecurityEvent(tx, id, `scim:${token.id}`, 'identity_bound');
   await bindIdentity(tx, id, providerId, subject, input.emails.find((e) => e.primary)?.value ?? input.emails[0]?.value);
 }
 async function updateUser(token: ScimPrincipal, id: number, body: unknown, patch: boolean) {
@@ -60,13 +66,17 @@ async function updateUser(token: ScimPrincipal, id: number, body: unknown, patch
     if (user.breakGlass) throw new ScimError(409, 'break_glass_protected', 'mutability');
     const current: ScimInput = { userName: user.username, ...(profile.externalId ? { externalId: profile.externalId } : {}), active: !user.disabledAt, name: profile.name, emails: profile.emails };
     const input = patch ? applyScimPatch(current, body) : parseScimUser(body, current.active);
+    if ((input.externalId ?? null) !== profile.externalId) await assertPrebindAllowed(tx, id);
     const changed = input.active !== current.active;
     if (changed && !input.active) await protectLastAdmin(tx, user);
     if (await tx.$count(users, sql`lower(${users.username}) = lower(${input.userName}) AND ${users.id} <> ${id}`)) throw new ScimError(409, 'userName already exists', 'uniqueness');
     await tx.update(users).set({ username: input.userName }).where(eq(users.id, id));
     await tx.update(scimUsers).set({ externalId: input.externalId ?? null, name: input.name, emails: input.emails, updatedAt: new Date() }).where(eq(scimUsers.id, profile.id));
-    await applySubject(tx, providerId, id, input, user.role);
-    return changed ? setMemberAccess(tx, id, { disabled: !input.active }) : undefined;
+    await applySubject(tx, token, id, input, user.role);
+    if (!changed) return;
+    const updated = await setMemberAccess(tx, id, { disabled: !input.active });
+    await recordSecurityEvent(tx, id, `scim:${token.id}`, input.active ? 'enabled' : 'disabled');
+    return updated;
   });
   if (result) await refreshMemberAccess(result, Boolean(result.disabledAt));
   return serialize(await findUser(providerId, id));
@@ -117,9 +127,10 @@ export const scimRoutes = new Hono<ScimEnv>()
       await userLock(tx);
       await lockScimToken(tx, c.var.scim);
       if (await tx.$count(users, sql`lower(${users.username}) = lower(${input.userName})`)) throw new ScimError(409, 'userName already exists', 'uniqueness');
-      const [created] = await tx.insert(users).values({ username: input.userName, passwordHash: unusablePassword(), role: 'member', disabledAt: input.active ? null : new Date() }).returning();
+      const [created] = await tx.insert(users).values({ unclaimed: true, username: input.userName, passwordHash: unusablePassword(), role: 'member', disabledAt: input.active ? null : new Date() }).returning();
       await tx.insert(scimUsers).values({ userId: created!.id, providerId, externalId: input.externalId, name: input.name, emails: input.emails });
-      await applySubject(tx, providerId, created!.id, input);
+      await initializeMember(tx, created!.id);
+      await applySubject(tx, c.var.scim, created!.id, input);
       return created!;
     });
     c.header('Location', location(user.id));
@@ -138,11 +149,14 @@ export const scimRoutes = new Hono<ScimEnv>()
       if (user.breakGlass) throw new ScimError(409, 'break_glass_protected', 'mutability');
       await protectLastAdmin(tx, user);
       if ((await getSsoPolicy(tx)).scimHardDelete) {
-        const result = await removeMemberInTransaction(tx, id);
+        const result = await removeMemberInTransaction(tx, id, `scim:${c.var.scim.id}`);
         if (result.blocked) throw new ScimError(409, 'member_has_accounts', 'mutability');
         return { removed: result.removed };
       }
-      return { disabled: user.disabledAt ? user : await setMemberAccess(tx, id, { disabled: true }) };
+      if (user.disabledAt) return { disabled: user };
+      const disabled = await setMemberAccess(tx, id, { disabled: true });
+      await recordSecurityEvent(tx, id, `scim:${c.var.scim.id}`, 'disabled');
+      return { disabled };
     });
     if (result.removed) await finishMemberRemoval(id, result.removed);
     else if (result.disabled) await refreshMemberAccess(result.disabled, true);

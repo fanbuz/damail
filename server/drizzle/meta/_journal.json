@@ -246,6 +246,13 @@
       "when": 1797045888946,
       "tag": "0034_sso_session_max_age",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797050433423,
+      "tag": "0035_member_security",
+      "breakpoints": true
     }
   ]
 }

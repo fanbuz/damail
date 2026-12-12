@@ -33,6 +33,8 @@ export const users = pgTable('users', {
   username: text().notNull().unique(),
   role: text().$type<'admin' | 'member'>().notNull().default('member'),
   disabledAt: timestamp({ withTimezone: true }),
+  // 仅新预配置账户可预绑定。旧库没有完整登录历史，按已认领处理。
+  unclaimed: boolean().notNull().default(false),
   passwordHash: text().notNull(),
   mustChangePassword: boolean().notNull().default(false),
   // 应急管理员仅由本地密码与服务器命令行管理。
@@ -43,6 +45,17 @@ export const users = pgTable('users', {
   sessionEpoch: integer().notNull().default(0),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
 }, (t) => [check('users_role_check', sql`${t.role} IN ('admin', 'member')`), check('users_break_glass_admin_check', sql`NOT ${t.breakGlass} OR ${t.role} = 'admin'`)]);
+
+export type SecurityEvent = 'transfer_out' | 'transfer_in' | 'password_reset' | 'identity_bound' | 'identity_unbound' | 'disabled' | 'enabled';
+export const securityEvents = pgTable('security_events', {
+  id: integer().primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer().notNull().references(() => users.id, { onDelete: 'cascade' }),
+  actor: text().notNull(),
+  event: text().$type<SecurityEvent>().notNull(),
+  email: text(),
+  createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  readAt: timestamp({ withTimezone: true }),
+}, (t) => [index('security_events_member').on(t.userId, t.id.desc())]);
 
 export const apiKeys = pgTable('api_keys', {
   id: integer().primaryKey().generatedAlwaysAsIdentity(),

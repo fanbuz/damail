@@ -280,7 +280,7 @@ export function MembersPage({ currentUserId }: { currentUserId: number }) {
             columns={[
               { title: m.username, ellipsis: true, render: (_, user) => <>{user.username} {user.breakGlass && <Tooltip title={m.breakGlassDescription}><Tag color="orange">{m.breakGlass}</Tag></Tooltip>}</> },
               { title: m.role, width: 140, render: (_, user) => m.roles[user.role] },
-              ...(identities.enabled ? [{ title: t.sso.identities, width: 260, render: (_: unknown, user: AdminUser) => <MemberIdentities protectedAccount={user.breakGlass} userId={user.id} identities={identities.items.filter((i) => i.userId === user.id)} /> }] : []),
+              ...(identities.enabled ? [{ title: t.sso.identities, width: 260, render: (_: unknown, user: AdminUser) => <MemberIdentities canPrebind={user.canPrebind} protectedAccount={user.breakGlass} userId={user.id} identities={identities.items.filter((i) => i.userId === user.id)} /> }] : []),
               {
                 title: m.status,
                 width: 110,

@@ -1,19 +1,14 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, App, Button, Flex, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
-import { ApiError } from '../../api';
+import { ApiError, ssoErrorMessage } from '../../api';
 import { createScimToken, deleteIdentityProvider, getSsoPolicy, listIdentityProviders, listScimTokens, revokeScimToken, saveIdentityProvider, saveSsoPolicy, testIdentityProvider, type IdentityProvider, type ProviderInput, type ScimToken, type SsoPolicy } from '../../api/sso';
 import { SettingsPage, SettingRow } from '../../components/SettingsPage';
 import { t } from '../../i18n';
 import { fullDate } from '../../lib/format';
 
 export function ssoError(error: unknown) {
-  if (error instanceof ApiError) {
-    const mapped: Record<string, string> = { break_glass_protected: t.members.breakGlassProtected, last_login_method: t.sso.lastLoginMethod, last_admin: t.sso.lastAdmin, identity_already_bound: t.sso.identityTaken, provider_identity_immutable: t.sso.providerImmutable };
-    if (error.code === 'client_secret_decision_required') return t.sso.secretRequiredOnChange;
-    if (error.code === 'invalid_session_max_age') return t.sso.sessionMaxAgeInvalid;
-    if (error.code && mapped[error.code]) return mapped[error.code];
-  }
+  if (error instanceof ApiError) return ssoErrorMessage(error.code) ?? error.message;
   return error instanceof Error ? error.message : t.sso.failed;
 }
 export function SsoAddresses({ provider }: { provider: IdentityProvider }) {
