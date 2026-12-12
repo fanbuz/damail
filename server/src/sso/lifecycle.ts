@@ -12,6 +12,7 @@ import { removeDraftFiles } from '../services/drafts.js';
 import { removeSenderIcons } from '../services/sender-icons.js';
 import { ssoRevokedSubjects, userIdentities } from './schema.js';
 import { sha256 } from '../lib/crypto.js';
+import { transferAccounts } from '../services/account-transfer.js';
 import type { Tx } from './users.js';
 
 export async function refreshMemberAccess(user: typeof users.$inferSelect, disabled?: boolean) {
@@ -53,10 +54,16 @@ export async function setMemberAccess(tx: Tx, id: number, change: { disabled?: b
   return updated!;
 }
 
-export async function removeMemberInTransaction(tx: Tx, id: number) {
+type RemovalChoice = { transferAccountsTo: number } | { deleteAccounts: true };
+type RemovedResources = { owned: { id: number }[]; attachments: { id: number }[] };
+
+export async function removeMemberInTransaction(tx: Tx, id: number, choice?: RemovalChoice) {
   // 锁住级联父行，清点后不会再插入新邮箱或草稿附件。
   await tx.execute(sql`SELECT 1 FROM users WHERE id = ${id} FOR UPDATE`);
-  const owned = await tx.execute<{ id: number }>(sql`SELECT ${accounts.id} FROM ${accounts} WHERE ${accounts.userId} = ${id} FOR UPDATE`);
+  const owned = (await tx.execute<{ id: number; email: string }>(sql`SELECT id, email FROM accounts WHERE user_id = ${id} ORDER BY id FOR UPDATE`)).rows;
+  if (owned.length && !choice) return { blocked: owned };
+  const transfers = owned.length && choice && 'transferAccountsTo' in choice
+    ? await transferAccounts(tx, owned, id, choice.transferAccountsTo) : [];
   const attachments = await tx.select({ id: drafts.id }).from(drafts).innerJoin(accounts, eq(accounts.id, drafts.accountId)).where(eq(accounts.userId, id));
   const identities = await tx.select().from(userIdentities).where(eq(userIdentities.userId, id));
   if (identities.length) await tx.insert(ssoRevokedSubjects).values(identities.map((identity) => ({
@@ -68,10 +75,10 @@ export async function removeMemberInTransaction(tx: Tx, id: number) {
   // 保留实例费用，去除可能包含邮件数据的上游错误详情。
   await tx.update(aiRequests).set({ error: null }).where(eq(aiRequests.userId, id));
   await tx.delete(users).where(eq(users.id, id));
-  return { owned: owned.rows, attachments };
+  return { removed: { owned: transfers.length ? [] : owned, attachments }, transfers };
 }
 
-export async function finishMemberRemoval(id: number, removed: Awaited<ReturnType<typeof removeMemberInTransaction>>) {
+export async function finishMemberRemoval(id: number, removed: RemovedResources) {
   invalidateAccounts(id);
   forgetSessions(id);
   disconnectUserStreams(id);

@@ -3,7 +3,9 @@ import { disconnectAllUserStreams, disconnectUserStreams } from '../auth/index.j
 import { config } from '../config.js';
 import { reconcileMemberSync } from '../sso/lifecycle.js';
 import { syncEngine } from '../sync/engine.js';
-import { MEMBER_EVENTS } from './member-events.js';
+import { refreshTransferredAccount } from './account-transfer.js';
+import { setAccountCacheEnabled } from './tenancy.js';
+import { MEMBER_EVENTS, transferOrigin } from './member-events.js';
 
 export async function listenForMemberEvents() {
   let current: pg.Client | undefined;
@@ -20,6 +22,7 @@ export async function listenForMemberEvents() {
       if (current !== client) return;
       current = undefined;
       clearInterval(heartbeat);
+      setAccountCacheEnabled(false);
       if (listening) disconnectAllUserStreams();
       void client.end().catch(() => {});
       console.warn('[db] 成员变更监听中断，正在重连');
@@ -30,6 +33,14 @@ export async function listenForMemberEvents() {
     client.on('end', disconnected);
     client.on('notification', ({ channel, payload }) => {
       if (current !== client || channel !== MEMBER_EVENTS) return;
+      const transfer = /^transfer:([a-f0-9-]{36}):([1-9]\d{0,9}):([1-9]\d{0,9}):([1-9]\d{0,9})$/.exec(payload ?? '');
+      if (transfer) {
+        if (transfer[1] === transferOrigin) return;
+        const [id, from, to] = transfer.slice(2).map(Number);
+        if (!id || !from || !to || Math.max(id, from, to) > 2_147_483_647) return;
+        void refreshTransferredAccount(id, from, to).catch((err) => console.warn('[sync] 刷新过户邮箱失败', err));
+        return;
+      }
       const match = /^(recover|protect):([1-9]\d{0,9})$/.exec(payload ?? '');
       if (!match) return;
       const userId = Number(match[2]);
@@ -48,6 +59,7 @@ export async function listenForMemberEvents() {
       await client.query(`LISTEN ${MEMBER_EVENTS}`);
       if (current !== client) return;
       listening = true;
+      setAccountCacheEnabled(true);
       // LISTEN 生效后重扫，补上连接中断期间的恢复操作。
       if (reconnecting) {
         disconnectAllUserStreams();

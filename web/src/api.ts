@@ -815,7 +815,12 @@ export const createUser = (body: CreateUser) => api<AdminUser>(USERS_URL, { meth
 export const updateUser = (id: number, body: UpdateUser) => api<AdminUser>(`${USERS_URL}/${id}`, { method: 'PATCH', body });
 export const resetUserPassword = (id: number, password: string) =>
   api<{ ok: true }>(`${USERS_URL}/${id}/reset-password`, { method: 'POST', body: { password } });
-export const deleteUser = (id: number) => api<{ ok: true }>(`${USERS_URL}/${id}`, { method: 'DELETE' });
+type MemberMailbox = Pick<AccountSummary, 'id' | 'email'>;
+export const listMemberAccounts = (id: number) => api<{ items: MemberMailbox[] }>(`${USERS_URL}/${id}/accounts`);
+export const transferAccount = (id: number, toUserId: number) =>
+  api<MemberMailbox & { userId: number }>(`/api/admin/accounts/${id}/transfer`, { method: 'POST', body: { toUserId } });
+export const deleteUser = (id: number, body?: { transferAccountsTo: number } | { deleteAccounts: true }) =>
+  api<{ ok: true }>(`${USERS_URL}/${id}`, { method: 'DELETE', body });
 
 /** 保存界面语言到账号（换设备也一样，通知、报告、AI 回答也按它生成） */
 export const saveLocale = (locale: Locale) => api<CurrentUser>('/api/auth/locale', { method: 'PUT', body: { locale } });

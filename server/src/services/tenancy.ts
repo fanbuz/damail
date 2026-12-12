@@ -6,14 +6,19 @@ import { accounts, users, userSettings } from '../db/schema.js';
 import { normalizeLocale, withLocale } from '../i18n/index.js';
 import type { Scope } from './mail.js';
 
-/** Docker 部署只运行一个应用进程。邮箱范围缓存在当前进程内，所有归属变更必须在本进程失效缓存。 */
+/** 监听断开期间绕过缓存，重连后重新加载，避免遗漏过户事件。 */
 const accountCache = new Map<number, Promise<number[]>>();
+let cacheEnabled = true;
+export function setAccountCacheEnabled(enabled: boolean) {
+  accountCache.clear();
+  cacheEnabled = enabled;
+}
 export const invalidateAccounts = (userId: number) => { accountCache.delete(userId); };
 export function ownedAccountIds(userId: number) {
   let pending = accountCache.get(userId);
   if (!pending) {
     pending = db.select({ id: accounts.id }).from(accounts).where(eq(accounts.userId, userId)).then((rows) => rows.map((a) => a.id));
-    accountCache.set(userId, pending);
+    if (cacheEnabled) accountCache.set(userId, pending);
     pending.catch(() => { if (accountCache.get(userId) === pending) accountCache.delete(userId); });
   }
   return pending;

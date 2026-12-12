@@ -94,7 +94,9 @@ description: REST API、收信规则格式和 Webhook
 | PATCH | `/api/admin/users/:id` | 管理员会话 | `{role?, disabled?}`，至少传一项 | `200 Member` | `404 not found`，`409 last_admin`、`cannot_modify_self`、`break_glass_protected` |
 | POST | `/api/admin/users/:id/reset-password` | 管理员会话 | `{password}` | `200 {ok:true}` | `404 not found`，`409 cannot_modify_self`、`break_glass_protected`、`password_login_disabled` |
 | POST | `/api/admin/users/:id/break-glass` | 管理员会话 | `{enabled, currentPassword}` | `200 Member`，首次启用保护时换发当前会话 Cookie | `403 break_glass_self_required`，`404 user_not_found`，`409 break_glass_password_required`，`400` 密码错误，`429` 限流 |
-| DELETE | `/api/admin/users/:id` | 管理员会话 | — | `200 {ok:true}` | `404 not found`，`409 last_admin`、`cannot_modify_self`、`break_glass_protected` |
+| GET | `/api/admin/users/:id/accounts` | 管理员会话 | — | `200 {items:[{id,email}]}` | `404 not found` |
+| POST | `/api/admin/accounts/:id/transfer` | 管理员会话 | `{toUserId}`，接手成员的正整数 ID | `200 {id,email,userId}` | `404 account_not_found`、`target_user_not_found`，`409 same_owner`、`target_user_disabled` |
+| DELETE | `/api/admin/users/:id` | 管理员会话 | 无邮箱时可省略。有邮箱时二选一，`{transferAccountsTo: userId}` 或 `{deleteAccounts:true}` | `200 {ok:true}` | `404 not found`、`target_user_not_found`，`409 member_has_accounts`、`same_owner`、`target_user_disabled`、`last_admin`、`cannot_modify_self`、`break_glass_protected` |
 | GET | `/api/admin/sso/providers` | 管理员会话 | — | `200 {items: Provider[]}` | — |
 | GET | `/api/admin/sso/providers/:id` | 管理员会话 | — | `200 Provider` | `404 provider_not_found` |
 | POST | `/api/admin/sso/providers` | 管理员会话 | `ProviderInput` | `201 Provider` | `400 invalid_session_max_age`，`409 already_exists` |
@@ -110,6 +112,8 @@ description: REST API、收信规则格式和 Webhook
 | GET | `/api/admin/sso/tokens` | 管理员会话 | — | `200 {baseUrl, items: ScimToken[]}` | — |
 | POST | `/api/admin/sso/tokens` | 管理员会话 | `{name, providerId}` | `201 ScimToken`，附带仅显示一次的 `token` | `404 provider_not_found` |
 | DELETE | `/api/admin/sso/tokens/:id` | 管理员会话 | — | `200 {ok:true}` | `404 token_not_found` |
+
+邮箱清单和过户接口只返回元数据。接手人必须存在、未停用且不是当前所有者。有邮箱时，未指定有效的唯一处置方式会返回 `409 {"error":"member_has_accounts","accounts":[{"id":7,"email":"sales@example.com"}]}`。核对清单后，传 `{"transferAccountsTo":3}` 在同一事务中移交所有邮箱并删除原成员，或传 `{"deleteAccounts":true}` 永久删除该成员和全部邮件。详见[成员离职与邮箱过户](/zh/docs/teams/#成员离职与邮箱过户)。
 
 `ProviderInput` 必填 `slug`、`name`、`issuer`、`clientId`。可选字段为 `type`（`oidc`）、`clientSecret`、`scopes`、`claims`（`username`、`email`、`name`、`groups`）、`allowedEmailDomains`、`jitProvisioning`、`defaultRole`、`adminGroups`、`requireEmailVerified`、`sessionMaxAgeSec`、`enabled`。PUT 时省略 `clientSecret` 或 `sessionMaxAgeSec` 会保留原值。更改 Issuer 或 Client ID 时，已有密钥须显式替换或清空。其他设置如需保留，请提交其现有值。行为与默认值见 [OIDC 配置](/zh/docs/sso-scim/)。
 

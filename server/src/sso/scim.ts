@@ -137,7 +137,11 @@ export const scimRoutes = new Hono<ScimEnv>()
       if (!user) throw new ScimError(404, 'User not found');
       if (user.breakGlass) throw new ScimError(409, 'break_glass_protected', 'mutability');
       await protectLastAdmin(tx, user);
-      if ((await getSsoPolicy(tx)).scimHardDelete) return { removed: await removeMemberInTransaction(tx, id) };
+      if ((await getSsoPolicy(tx)).scimHardDelete) {
+        const result = await removeMemberInTransaction(tx, id);
+        if (result.blocked) throw new ScimError(409, 'member_has_accounts', 'mutability');
+        return { removed: result.removed };
+      }
       return { disabled: user.disabledAt ? user : await setMemberAccess(tx, id, { disabled: true }) };
     });
     if (result.removed) await finishMemberRemoval(id, result.removed);

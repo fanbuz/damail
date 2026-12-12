@@ -3,7 +3,7 @@ import { and, arrayContains, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { channels, users, type Channel, type Draft } from '../db/schema.js';
+import { accounts, channels, users, type Channel, type Draft } from '../db/schema.js';
 import { L } from '../i18n/index.js';
 import { decryptSecret, encryptSecret } from '../lib/crypto.js';
 import { OutboundError, safeRequest, type SafeResponse } from '../lib/safe-fetch.js';
@@ -20,6 +20,7 @@ const EVENT_LABELS = () => ({
   'draft.sent': L('邮件已发送', 'Mail sent'),
   'draft.failed': L('邮件发送失败', 'Mail failed to send'),
   'followup.due': L('跟进提醒到期，发出的邮件还没有回复', 'Follow-up due: no reply to a sent message yet'),
+  'account.transfer': L('邮箱过户', 'Mailbox transfer'),
   'account.error': L('邮箱账户连接异常', 'Mailbox connection problem'),
   [BREAK_GLASS_LOGIN]: L('应急管理员登录', 'Break-glass administrator sign-in'),
   'report.daily': L('每日邮件日报', 'Daily mail report'),
@@ -228,6 +229,10 @@ registerJob(
     if (!ch) throw new Error(L('渠道已删除', 'Channel deleted'));
     if (!ch.enabled) return { skipped: L('渠道已停用', 'Channel disabled') };
     const notice = payload.notice as Notice;
+    const accountId = Number(notice.data?.accountId);
+    if (accountId && !await db.$count(accounts, and(eq(accounts.id, accountId), eq(accounts.userId, ch.userId)))) {
+      return { skipped: L('邮箱已移交或删除', 'Mailbox transferred or deleted') };
+    }
     // 入队后管理员可能已降级，或已取消订阅。每次投递前按当前权限复核。
     if (notice.event === BREAK_GLASS_LOGIN && (!ch.events.includes(notice.event) || (await activeUser(ch.userId))?.role !== 'admin')) {
       return { skipped: L('安全事件订阅已失效', 'Security event subscription is no longer active') };
@@ -261,6 +266,16 @@ async function emitOwnedEvent(event: EventName, notice: Omit<Notice, 'event'>) {
 
 export function appUrl(path: string) {
   return `${config.publicUrl.replace(/\/+$/, '')}${path}`;
+}
+
+/** 分别使用双方的语言和个人渠道，已删除或停用的成员不投递。 */
+export async function emitAccountTransfer(email: string, from: number, to: number) {
+  await Promise.all([from, to].map((id) => withUser(id, () => emitOwnedEvent('account.transfer', {
+    title: L('邮箱过户', 'Mailbox transfer'),
+    body: id === from ? L(`邮箱 ${email} 已转出。`, `Mailbox ${email} has been transferred out of your account.`)
+      : L(`邮箱 ${email} 已转入您的账户。`, `Mailbox ${email} has been transferred to you.`),
+    data: { email, from, to },
+  }))));
 }
 
 /** 安全事件跨管理员投递，但仍在每位收件人的租户和语言上下文中入队。 */

@@ -188,6 +188,7 @@ export function RulesPage({ isAdmin }: { isAdmin: boolean }) {
                   <div>
                     <Flex gap={8} align="center" wrap>
                       <Typography.Text strong>{r.name}</Typography.Text>
+                      {r.accountIds?.length === 0 && <Tag color="warning">{t.accounts.pickOne}</Tag>}
                       {r.accountIds?.map((id) => (
                         <Tag key={id} style={{ fontSize: 11 }}>
                           {accountName(id)}
@@ -224,7 +225,7 @@ export function RulesPage({ isAdmin }: { isAdmin: boolean }) {
                 title: t.rules.enabled,
                 dataIndex: 'enabled',
                 width: 70,
-                render: (v: boolean, r) => <Switch size="small" checked={v} onChange={(x) => toggle(r, x)} />,
+                render: (v: boolean, r) => <Switch size="small" checked={v} disabled={r.accountIds?.length === 0} onChange={(x) => toggle(r, x)} />,
               },
               {
                 title: '',
@@ -273,7 +274,7 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
   const actions = Form.useWatch('actions', form) ?? [];
 
   const initial: FormValues = rule
-    ? { ...rule, accountIds: rule.accountIds?.length ? rule.accountIds : null }
+    ? { ...rule }
     : {
         name: '',
         enabled: true,

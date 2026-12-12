@@ -417,7 +417,7 @@ test('删除用户级联清理个人数据、停掉同步 worker 并撤销凭证
     await env.db.update(env.schema.accounts).set({ enabled: true }).where(eq(env.schema.accounts.id, env.accounts.home.id));
     syncEngine.startAccount(env.accounts.home.id);
     assert.equal(await started, env.accounts.home.id);
-    await readJson(await alice.request(`/api/admin/users/${env.users.bob.id}`, { method: 'DELETE', headers: { 'x-damail': '1' } }));
+    await readJson(await alice.request(`/api/admin/users/${env.users.bob.id}`, write('DELETE', { deleteAccounts: true })));
     assert.equal(stop.mock.callCount(), 1);
   } finally {
     await syncEngine.stopAll();

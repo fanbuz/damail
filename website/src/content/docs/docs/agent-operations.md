@@ -166,6 +166,14 @@ unset SCIM_TOKEN
 
 Expect `true`. Use the [SSO and SCIM guide](/docs/sso-scim/) for claims and policy settings. Its [curl examples](/docs/sso-scim/#scim-curl-examples) show how to create a test user, filter by username and disable the user. [Member and identity endpoints](/docs/rest-api/#member-and-identity-management) describe the web session API.
 
+## Offboard a member
+
+1. Verify the departing member, business mailbox list and active recipients. Review pending approvals and scheduled sends. Back up data according to retention requirements.
+2. Disable the departing member in **Settings → Members** and check the provisioning source. SCIM DELETE disables by default. If physical deletion returns `409 member_has_accounts`, transfer the mailboxes first.
+3. Choose **Transfer mailbox** for each recipient. To transfer everything to one member and remove the original account at once, choose **Delete → Transfer to another member**. Avoid permanent deletion when retaining mail.
+4. Check `from`, `to` and `email` in each `account.transfer` audit entry. Have the recipient verify past mail, labels, drafts, follow-ups, sync and notification channels. Update provider credentials and authorizations as needed.
+5. If the original member still exists, verify a zero mailbox count before deleting them or retrying SCIM deletion.
+
 ## Recover an administrator
 
 List administrators, confirm the exact username, then run recovery in a private terminal. Replace `rescue-admin` with the intended username. An unknown username creates a new administrator. Recovery enables the account and ends old sessions, revoking API keys and OAuth grants by default. Use `--keep-credentials` only if those credentials should survive. They remain blocked until the password change.

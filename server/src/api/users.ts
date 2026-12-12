@@ -11,8 +11,14 @@ import { getSsoPolicy, hasPassword, passwordLoginAllowed } from '../sso/settings
 import { userLock } from '../sso/users.js';
 import { setBreakGlass } from '../admin/operations.js';
 import { credentials, confirmCurrentPassword } from './auth.js';
+import { finishTransfers, transferAccount } from '../services/account-transfer.js';
 import { ActionError } from '../services/actions.js';
 
+const numericId = z.number().int().positive().max(2_147_483_647);
+const removalChoice = z.union([
+  z.strictObject({ transferAccountsTo: numericId }),
+  z.strictObject({ deleteAccounts: z.literal(true) }),
+]);
 const role = z.enum(['admin', 'member']);
 // 角色和停用变更与密码重设使用独立入口。
 const patchInput = z.strictObject({ role: role.optional(), disabled: z.boolean().optional() })
@@ -48,6 +54,23 @@ async function requireAnotherAdmin(tx: Tx, target: typeof users.$inferSelect, ac
 export const userRoutes = new Hono<AppEnv>()
   .use('/users', requireSession(), requireAdmin())
   .use('/users/*', requireSession(), requireAdmin())
+  .get('/users/:id/accounts', async (c) => {
+    const id = numericId.parse(Number(c.req.param('id')));
+    if (!await db.$count(users, eq(users.id, id))) throw new ActionError('not found', 404);
+    const items = await db.select({ id: accounts.id, email: accounts.email }).from(accounts)
+      .where(eq(accounts.userId, id)).orderBy(accounts.id);
+    return c.json({ items });
+  })
+  .post('/accounts/:id/transfer', requireSession(), requireAdmin(), async (c) => {
+    const id = numericId.parse(Number(c.req.param('id')));
+    const { toUserId } = z.strictObject({ toUserId: numericId }).parse(await c.req.json().catch(() => undefined));
+    const transfer = await db.transaction(async (tx) => {
+      await lockMemberChanges(tx, c);
+      return transferAccount(tx, id, toUserId);
+    });
+    await finishTransfers([transfer], actorOf(c.var.auth));
+    return c.json({ id, email: transfer.email, userId: toUserId });
+  })
   .get('/users', async (c) => {
     const rows = await db.select().from(users).orderBy(users.id);
     const counts = await db.select({ userId: accounts.userId, count: sql<number>`count(*)::int` }).from(accounts).groupBy(accounts.userId);
@@ -129,16 +152,19 @@ export const userRoutes = new Hono<AppEnv>()
     const id = z.coerce.number().int().positive().parse(c.req.param('id'));
     // 删除后 user:<id> 已无法反查，审计里另记用户名
     let username = '';
-    const removed = await db.transaction(async (tx) => {
+    const choice = removalChoice.safeParse(await c.req.json().catch(() => undefined));
+    const result = await db.transaction(async (tx) => {
       await lockMemberChanges(tx, c);
       const u = await tx.query.users.findFirst({ where: eq(users.id, id) });
       if (!u) throw new ActionError('not found', 404);
       username = u.username;
       if (u.breakGlass) throw new ActionError('break_glass_protected', 409);
       await requireAnotherAdmin(tx, u, c.var.auth.userId);
-      return removeMemberInTransaction(tx, id);
+      return removeMemberInTransaction(tx, id, choice.data);
     });
-    await finishMemberRemoval(id, removed);
+    if (result.blocked) return c.json({ error: 'member_has_accounts', accounts: result.blocked }, 409);
+    await finishTransfers(result.transfers, actorOf(c.var.auth));
+    await finishMemberRemoval(id, result.removed);
     audit(actorOf(c.var.auth), 'user.delete', { target: `user:${id}`, detail: { username } });
     return c.json({ ok: true });
   });

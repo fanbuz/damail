@@ -172,7 +172,7 @@ On `401`, check the token and base URL. On `409` with `scimType: "uniqueness"`, 
 
 `active=false` sets `disabled_at`, invalidates browser sessions, blocks API keys and OAuth access, revokes OAuth grants, and stops mailbox synchronization. Mail stays in the database. Re-enabling a user permits new sign-in; revoked browser sessions and OAuth grants do not revive. Existing API keys become usable again after re-enabling, following the member-management model.
 
-DELETE also disables by default. **SCIM DELETE permanently deletes users**, an instance setting disabled by default, opts into physical removal of the user and their mail, identities and related data. The last active administrator cannot be disabled or deleted in either mode.
+DELETE disables the member by default. With **Permanently delete users on SCIM DELETE** enabled, only members without mailboxes can be removed. If the member owns mailboxes, SCIM returns `409 member_has_accounts`. Transfer them first in **Settings → Members**. Both modes protect the last active administrator.
 
 For RP-initiated logout, an SSO session offers an optional platform logout when discovery provides `end_session_endpoint`. Local logout always revokes DaMail sessions. Register the post-logout URI at the IdP. DaMail uses `client_id` for the redirect. Check that your IdP accepts this flow and prompts for confirmation.
 

@@ -115,7 +115,7 @@ export function useLiveEvents() {
       es.addEventListener('ready', () => {
         seen();
         // 断开期间漏掉的事件没法补发，重连上以后整体刷新一次
-        if (connected || retries) schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft');
+        if (connected || retries) schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft', 'labels', 'rules');
         connected = true;
         retries = 0;
       });

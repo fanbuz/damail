@@ -1,19 +1,21 @@
 import { MemberIdentities, useMemberIdentities } from '../../components/SsoIdentities';
 import { MoreOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Dropdown, Form, Input, Modal, Select, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Dropdown, Form, Input, Modal, Radio, Select, Spin, Table, Tag, Tooltip, Typography } from 'antd';
 import { useState } from 'react';
-import { ApiError, createUser, deleteUser, listUsers, resetUserPassword, setUserBreakGlass, updateUser, type AdminUser, type UserRole } from '../../api';
+import { ApiError, createUser, deleteUser, listMemberAccounts, listUsers, transferAccount, resetUserPassword, setUserBreakGlass, updateUser, type AdminUser, type UserRole } from '../../api';
 import { SettingsPage } from '../../components/SettingsPage';
 import { TableFill } from '../../components/TableFill';
 import { t } from '../../i18n';
 import { fullDate } from '../../lib/format';
 
 const USERS_KEY = ['admin-users'];
-const userActions = ['role', 'status', 'password', 'delete', 'protection'] as const;
+const userActions = ['role', 'status', 'password', 'transfer', 'delete', 'protection'] as const;
 type UserAction = (typeof userActions)[number];
-type Action = { kind: 'create' } | { kind: UserAction; user: AdminUser };
-type FormValues = { username: string; password: string; role: UserRole; confirmation: string; currentPassword: string };
+type MailboxAction = { kind: 'transfer'; user: AdminUser } | { kind: 'delete'; user: AdminUser };
+type MemberAction = { kind: 'create' } | { kind: Exclude<UserAction, MailboxAction['kind']>; user: AdminUser };
+type Action = MemberAction | MailboxAction;
+type FormValues = { username: string; password: string; role: UserRole; currentPassword: string };
 
 function actionError(error: unknown, kind: Action['kind']) {
   if (error instanceof ApiError) {
@@ -21,6 +23,9 @@ function actionError(error: unknown, kind: Action['kind']) {
     if (error.code === 'break_glass_self_required') return t.members.breakGlassSelfRequired;
     if (error.code === 'break_glass_admin_required') return t.members.breakGlassAdminRequired;
     if (error.code === 'break_glass_password_required') return t.members.breakGlassPasswordRequired;
+    if (error.code === 'member_has_accounts' || error.code === 'account_not_found') return t.members.accountsChanged;
+    if (error.code === 'target_user_not_found' || error.code === 'target_user_disabled') return t.members.targetUnavailable;
+    if (error.code === 'same_owner') return t.members.sameOwner;
     if (error.code === 'last_admin') return t.members.lastAdmin;
     if (error.code === 'cannot_modify_self') return t.members.cannotModifySelf;
     if (error.code === 'password_login_disabled') return t.members.passwordLoginDisabled;
@@ -29,13 +34,12 @@ function actionError(error: unknown, kind: Action['kind']) {
   return error instanceof Error ? error.message : t.common.operationFailed;
 }
 
-function MemberDialog({ action, close }: { action: Action; close: () => void }) {
+function MemberDialog({ action, close }: { action: MemberAction; close: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const [form] = Form.useForm<FormValues>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
-  const confirmation = Form.useWatch('confirmation', form);
   const role = Form.useWatch('role', form);
   const user = action.kind === 'create' ? null : action.user;
   const m = t.members;
@@ -46,7 +50,6 @@ function MemberDialog({ action, close }: { action: Action; close: () => void }) 
         role: m.changeRoleFor(action.user.username),
         status: m.confirmStatus(action.user.username, action.user.disabled),
         password: m.resetPasswordFor(action.user.username),
-        delete: m.deleteTitle(action.user.username),
         protection: action.user.breakGlass ? m.unprotect : m.protect,
       }[action.kind];
   const statusAction = user?.disabled ? c.enable : c.disable;
@@ -72,12 +75,8 @@ function MemberDialog({ action, close }: { action: Action; close: () => void }) 
         case 'protection':
           await setUserBreakGlass(action.user.id, !action.user.breakGlass, values.currentPassword);
           break;
-        case 'delete':
-          if (values.confirmation !== action.user.username) return;
-          await deleteUser(action.user.id);
-          break;
       }
-      message.success(action.kind === 'delete' ? c.deleted : c.saved);
+      message.success(c.saved);
       await Promise.all([
         qc.invalidateQueries({ queryKey: USERS_KEY }),
         qc.invalidateQueries({ queryKey: ['auth'] }),
@@ -98,12 +97,8 @@ function MemberDialog({ action, close }: { action: Action; close: () => void }) 
       onCancel={() => { if (!saving) close(); }}
       confirmLoading={saving}
       cancelButtonProps={{ disabled: saving }}
-      okText={action.kind === 'delete' ? c.delete : action.kind === 'status' ? statusAction : action.kind === 'password' ? m.resetPassword : c.save}
-      okButtonProps={{
-        danger: action.kind === 'delete',
-        disabled: (action.kind === 'delete' && confirmation !== user?.username) ||
-          (action.kind === 'role' && role === user?.role),
-      }}
+      okText={action.kind === 'status' ? statusAction : action.kind === 'password' ? m.resetPassword : c.save}
+      okButtonProps={{ disabled: action.kind === 'role' && role === user?.role }}
     >
       <Form
         form={form}
@@ -144,19 +139,100 @@ function MemberDialog({ action, close }: { action: Action; close: () => void }) 
           </Form.Item>
         )}
         {action.kind === 'status' && !action.user.disabled && <Typography.Paragraph>{m.disableWarning}</Typography.Paragraph>}
-        {action.kind === 'delete' && (
-          <>
-            <Alert type="warning" showIcon title={m.deleteWarning} style={{ marginBottom: 16 }} />
-            <Form.Item
-              name="confirmation"
-              label={m.confirmUsername(action.user.username)}
-              rules={[{ validator: (_, value) => value === action.user.username ? Promise.resolve() : Promise.reject(new Error(m.usernameMismatch)) }]}
-            >
-              <Input autoComplete="off" spellCheck={false} />
-            </Form.Item>
-          </>
-        )}
       </Form>
+    </Modal>
+  );
+}
+
+function MailboxDialog({ action, users, close }: { action: MailboxAction; users: AdminUser[]; close: () => void }) {
+  const { message } = App.useApp();
+  const qc = useQueryClient();
+  const { user, kind } = action;
+  const m = t.members;
+  const c = t.common;
+  const accounts = useQuery({
+    queryKey: ['member-accounts', user.id], queryFn: () => listMemberAccounts(user.id),
+    gcTime: 0, refetchOnWindowFocus: false,
+  });
+  const items = accounts.data?.items ?? [];
+  const targets = users.filter((u) => u.id !== user.id && !u.disabled);
+  const [accountId, setAccountId] = useState<number>();
+  const [toUserId, setToUserId] = useState<number>();
+  const [permanent, setPermanent] = useState(false);
+  const [confirmation, setConfirmation] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const deleting = kind === 'delete';
+  const moving = !deleting || (items.length > 0 && !permanent);
+  const mismatch = confirmation.length > 0 && confirmation !== user.username;
+  const ready = accounts.isSuccess && !accounts.isFetching &&
+    (deleting || items.some((a) => a.id === accountId)) &&
+    (moving ? targets.some((u) => u.id === toUserId) : confirmation === user.username);
+
+  const submit = async () => {
+    if (!ready || saving) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      if (!deleting) await transferAccount(accountId!, toUserId!);
+      else if (moving) await deleteUser(user.id, { transferAccountsTo: toUserId! });
+      else await deleteUser(user.id, items.length ? { deleteAccounts: true } : undefined);
+      message.success(deleting ? c.deleted : m.transferred);
+      close();
+      await Promise.all([USERS_KEY, ['auth'], ['accounts'], ['labels'], ['rules']].map((queryKey) => qc.invalidateQueries({ queryKey })));
+    } catch (e) {
+      setError(actionError(e, kind));
+      setConfirmation('');
+      setPermanent(false);
+      setAccountId(undefined);
+      setToUserId(undefined);
+      await Promise.all([accounts.refetch(), qc.invalidateQueries({ queryKey: USERS_KEY })]);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open title={deleting ? m.deleteTitle(user.username) : m.transferTitle(user.username)}
+      onOk={submit} onCancel={() => { if (!saving) close(); }} confirmLoading={saving}
+      okText={deleting ? moving ? m.transferAndDelete : c.delete : m.transfer}
+      okButtonProps={{ danger: deleting && !moving, disabled: !ready }} cancelButtonProps={{ disabled: saving }}
+    >
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }} />}
+      {accounts.isPending ? <Spin /> : accounts.isError ? (
+        <Alert type="error" title={c.operationFailed} action={<Button onClick={() => void accounts.refetch()}>{c.retry}</Button>} />
+      ) : (
+        <Form layout="vertical" disabled={saving} style={{ marginTop: 16 }}>
+          {deleting && items.length > 0 && <>
+            <ul style={{ maxHeight: 160, overflow: 'auto', overflowWrap: 'anywhere' }}>
+              {items.map((a) => <li key={a.id}>{a.email}</li>)}
+            </ul>
+            <Form.Item>
+              <Radio.Group value={permanent} onChange={(e) => { setPermanent(e.target.value); setConfirmation(''); }}>
+                <Radio value={false}>{m.transferRecommended}</Radio>
+                <Radio value={true}>{m.permanent}</Radio>
+              </Radio.Group>
+            </Form.Item>
+          </>}
+          {!deleting && <Form.Item label={m.mailbox} required>
+            <Select value={accountId} onChange={setAccountId} options={items.map((a) => ({ value: a.id, label: a.email }))} />
+          </Form.Item>}
+          {moving ? <>
+            <Form.Item label={m.transferTo} required>
+              <Select value={toUserId} onChange={setToUserId} options={targets.map((u) => ({ value: u.id, label: u.username }))} />
+            </Form.Item>
+            <Alert type="info" showIcon title={m.transferHint} />
+          </> : <>
+            <Alert type="warning" showIcon title={items.length ? m.deleteWarning : m.deleteMemberWarning} style={{ marginBottom: 16 }} />
+            <Form.Item label={m.confirmUsername(user.username)} required
+              validateStatus={mismatch ? 'error' : undefined} help={mismatch ? m.usernameMismatch : undefined}
+            >
+              <Input value={confirmation} onChange={(e) => setConfirmation(e.target.value)} autoComplete="off" spellCheck={false} />
+            </Form.Item>
+          </>}
+        </Form>
+      )}
     </Modal>
   );
 }
@@ -214,6 +290,8 @@ export function MembersPage({ currentUserId }: { currentUserId: number }) {
                     trigger={['click']}
                     menu={{
                       items: [
+                        ...(user.accountCount > 0 && users.data?.items.some((u) => u.id !== user.id && !u.disabled)
+                          ? [{ key: 'transfer', label: m.transfer }] : []),
                         ...(user.id === currentUserId ? [] : [
                           { key: 'role', label: m.changeRole },
                           { key: 'status', label: user.disabled ? c.enable : c.disable },
@@ -238,7 +316,9 @@ export function MembersPage({ currentUserId }: { currentUserId: number }) {
           />
         )}
       </TableFill>
-      {action && <MemberDialog action={action} close={() => setAction(null)} />}
+      {action && (action.kind === 'delete' || action.kind === 'transfer'
+        ? <MailboxDialog action={action} users={users.data?.items ?? []} close={() => setAction(null)} />
+        : <MemberDialog action={action} close={() => setAction(null)} />)}
     </SettingsPage>
   );
 }

@@ -44,7 +44,18 @@ DaMail does not ship a preset account with a default password: shared default cr
 2. Enter a username and initial password. Choose **Member** for everyday use, or **Administrator** for someone who will manage the instance.
 3. Share the DaMail address and initial credentials with the member. DaMail prompts them to set a new password at first sign-in before [adding their mailboxes](/docs/mailboxes/).
 
-From **Members**, administrators can change roles and enable or disable accounts. Deleting a member permanently removes the member's mailbox data from DaMail. Enter the member's username to confirm. DaMail keeps at least one active administrator and prevents administrators from deleting their own account through **Members**.
+Administrators can change roles and enable or disable accounts in **Members**. DaMail keeps at least one active administrator and prevents administrators from deleting their own accounts.
+
+## Offboarding and mailbox transfers
+
+Each mailbox has one owner at a time. This model suits individual work mailboxes. Shared mailboxes and delegated access are under discussion in [upstream issue #37](https://github.com/gopkg-dev/damail/issues/37).
+
+When a member leaves, you can disable their account first. In **Settings → Members**, open their action menu and choose **Transfer mailbox** to move one mailbox to another active member. To hand over all mailboxes and remove the member, choose **Delete**, check the list, keep the default transfer option and select the recipient. The transfer and deletion commit together. Only choose **Permanently delete all mail** if the mail is no longer needed. Enter the username to confirm this irreversible action.
+
+- **Mailbox data** includes connection settings, sending aliases, signatures, past mail, originals, attachments, AI analysis, drafts (including those awaiting approval), scheduled mail, follow-ups and unsubscribe records. Review scheduled mail before handover because it remains scheduled.
+- **Labels** match by name in any language, ignoring case. Existing recipient labels take precedence. Otherwise DaMail copies the names, color and descriptions. The previous owner's labels remain available for other mailboxes. Suggestions involving transferred mail are discarded in full.
+- **Personal data** stays with its owner, including contact notes, ignored senders, rules, notification channels, API keys and MCP OAuth grants. DaMail removes the mailbox from explicit scopes and disables rules or revokes credentials that lose their last mailbox. All-mailbox scopes follow ownership. The recipient’s existing rules, subscriptions and all-mailbox grants apply to incoming mailboxes.
+- **Audit records** use `account.transfer`. Both active members can receive notifications by subscribing to **Mailbox transfer**. The previous owner loses access to the mailbox.
 
 ## Reset a member’s password
 
@@ -54,9 +65,9 @@ Use **Account settings** and your current password to change your own password. 
 
 ## What each role can access
 
-- **Personal settings** belong to the signed-in user. These include mailboxes, rules, labels, notification channels, report settings, the analysis switch and which mailboxes it analyzes, API keys, OAuth grants, signatures, language, contact notes and ignored senders.
+- **Personal settings** belong to the signed-in user. These include mailboxes, rules, labels, notification channels, report settings, the analysis switch and which mailboxes it analyzes, API keys, OAuth grants, language, contact notes and ignored senders.
 - **Instance settings** are managed by administrators. These include AI providers, models and API credentials, mail security detection, MCP OAuth configuration, update checks and proxy management. Members can select an existing proxy for their own mailbox.
-- **Mailbox data** is scoped to its owner, including for users with the Administrator role. The Members page shows mailbox counts. Administrators can manage member accounts there, while mail and mailbox details are available to each signed-in owner.
+- **Mailbox data** is scoped to its owner, including for users with the Administrator role. Administrators can see mailbox IDs and addresses for handover. Only owners can read their mail.
 - **Personal audit records** are available to their owner. Administrators can also view anonymous authentication failures and instance AI usage.
 
 ## Upgrade an existing installation
@@ -73,6 +84,6 @@ When you use shared AI features, DaMail sends the data needed for the feature to
 
 ## Plan capacity
 
-Docker Compose runs one application process per instance. Mailbox permission cache invalidation is local to that process. Keep one application process and one `app` replica per database. CLI recovery or enabling protection uses PostgreSQL `LISTEN/NOTIFY` to close affected live connections. Recovery also restarts synchronization for the user’s enabled mailboxes.
+Docker Compose runs one application process per instance. Transfers use PostgreSQL notifications to invalidate both owners’ mailbox permission caches. Keep one application process and one `app` replica per database. CLI recovery or enabling protection uses PostgreSQL `LISTEN/NOTIFY` to close affected live connections. Recovery also restarts synchronization for the user’s enabled mailboxes.
 
 Each active IMAP mailbox uses one long-lived IMAP IDLE connection. A few hundred mailboxes is a reasonable deployment size on a suitably provisioned host. For larger deployments, evaluate concurrent connections, open-file limits, mailbox provider limits, and the workload from synchronization and analysis on the intended host.

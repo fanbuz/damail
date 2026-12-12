@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { actorOf, requireAdmin, requireAuth, requireScope, requireSession, type AppEnv } from '../auth/index.js';
 import { db } from '../db/index.js';
-import { aiRequests, channels, jobs, rules, type Channel } from '../db/schema.js';
+import { aiRequests, channels, jobs, rules, users, type Channel } from '../db/schema.js';
 import { L, t } from '../i18n/index.js';
 import { audit } from '../lib/audit.js';
 import { ActionError } from '../services/actions.js';
@@ -360,6 +360,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
   .get('/channels', async (c) => {
     const rows = await db.select().from(channels).where(eq(channels.userId, currentUserId())).orderBy(channels.id);
     const events: Record<string, string> = eventLabels();
+    if (await db.$count(users) < 2) delete events['account.transfer'];
     if (c.var.auth.role !== 'admin') delete events[BREAK_GLASS_LOGIN];
     return c.json({ items: rows.map(publicChannel), events, types: CHANNEL_TYPES });
   })
@@ -514,6 +515,8 @@ export const rulesRoutes = new Hono<AppEnv>()
   .patch('/:id', async (c) => {
     const rule = await getVisibleRule(c.var.auth.scope, Number(c.req.param('id')));
     const body = await c.req.json();
+    if (body.enabled && !('accountIds' in body) && rule.accountIds?.length === 0)
+      throw new ActionError(L('请先为规则选择邮箱', 'Select a mailbox for this rule first'));
     if ('accountIds' in body) assertRuleScope(c.var.auth.scope, body.accountIds);
     const row = await updateRule(rule.id, body);
     audit(actorOf(c.var.auth), 'rule.update', { target: `rule:${rule.id}` });

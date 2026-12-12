@@ -87,6 +87,21 @@ test('CLI 救援立即吊销 HTTP 会话和 SSE，并与网页恢复共用邮箱
     assert.equal((await admin.request(route, write('PATCH', { disabled: false }))).status, 200);
     const enableDeadline = AbortSignal.timeout(4000);
     while (connections <= previous) await delay(10, undefined, { signal: enableDeadline });
+
+    // 测试进程和 HTTP 子进程各自持有缓存，靠真实 LISTEN/NOTIFY 同步归属。
+    const { listenForMemberEvents } = await import('../src/services/member-listener.js');
+    const { ownedAccountIds } = await import('../src/services/tenancy.js');
+    const stopListening = await listenForMemberEvents();
+    try {
+      const [id] = await ownedAccountIds(users.bob.id);
+      assert.ok(id && !(await ownedAccountIds(users.alice.id)).includes(id));
+      const beforeTransfer = connections;
+      const res = await admin.request(`/api/admin/accounts/${id}/transfer`, write('POST', { toUserId: users.alice.id }));
+      assert.equal(res.status, 200);
+      const deadline = AbortSignal.timeout(4000);
+      while ((await ownedAccountIds(users.bob.id)).includes(id) || !(await ownedAccountIds(users.alice.id)).includes(id)
+        || connections <= beforeTransfer) await delay(10, undefined, { signal: deadline });
+    } finally { await stopListening(); }
   } finally {
     abort.abort();
     if (http.exitCode === null && http.signalCode === null) http.kill('SIGTERM');

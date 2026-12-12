@@ -172,7 +172,7 @@ POST 返回 `201` 和用户对象，`id` 为字符串。筛选 GET 返回 `200`�
 
 `active=false` 设置 `disabled_at`，撤销浏览器会话，阻断 API Key 和 OAuth 访问，撤销 OAuth 授权，并停止邮箱同步。邮件数据保留。重新启用后可重新登录，但旧浏览器会话、已撤销 OAuth 授权不会恢复；API Key 在重新启用后恢复可用，沿用成员管理语义。
 
-DELETE 默认也只停用。实例开关「SCIM DELETE 物理删除用户」默认关闭，打开后才会删除用户及其邮件、身份和关联数据。两种删除模式都不能停用或删除最后一个可用管理员。
+DELETE 默认只停用成员。开启「SCIM DELETE 物理删除用户」后，只有名下没有邮箱的成员才能被永久删除。仍有邮箱时返回 SCIM 错误 `409 member_has_accounts`，请先在「设置 → 成员」移交邮箱。两种模式都不能停用或删除最后一位可用管理员。
 
 如果当前会话来自 SSO 且 discovery 提供 `end_session_endpoint`，退出时可选择同时退出身份源。仅退出 DaMail 也会撤销 DaMail 会话。请在身份源登记登出返回地址。DaMail 使用 `client_id` 发起身份源登出，请确认身份源支持并能让用户确认。
 

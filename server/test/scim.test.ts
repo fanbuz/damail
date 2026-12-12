@@ -119,6 +119,18 @@ test('last admin protected for active=false and both delete modes', async () => 
   assert.equal((await request(`/Users/${env.users.alice.id}`, 'DELETE')).status, 409);
   await adminRequest('/api/admin/sso/policy', 'PUT', { scimHardDelete: false });
 });
+test('SCIM 物理删除拒绝清除仍有邮箱的成员', async () => {
+  const { work } = env.accounts;
+  const path = `/api/admin/accounts/${work.id}/transfer`;
+  assert.equal((await adminRequest(path, 'POST', { toUserId: Number(userId) })).status, 200);
+  assert.equal((await request(`/Users/${userId}`, 'DELETE')).status, 204);
+  await adminRequest('/api/admin/sso/policy', 'PUT', { scimHardDelete: true });
+  const res = await request(`/Users/${userId}`, 'DELETE');
+  assert.equal(res.status, 409);
+  assert.deepEqual(await res.json(), { schemas: [SCIM_ERROR], status: '409', detail: 'member_has_accounts', scimType: 'mutability' });
+  assert.equal((await adminRequest(path, 'POST', { toUserId: env.users.alice.id })).status, 200);
+  await adminRequest('/api/admin/sso/policy', 'PUT', { scimHardDelete: false });
+});
 test('DELETE soft disables by default; explicit hard-delete removes user and identities', async () => {
   assert.equal((await request(`/Users/${userId}`, 'DELETE')).status, 204);
   const soft = await (await request(`/Users/${userId}`)).json(); assert.equal(soft.active, false);

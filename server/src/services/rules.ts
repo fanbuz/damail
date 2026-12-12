@@ -71,7 +71,7 @@ export const ruleInput = z.object({
     .min(1, { error: () => L('请填写规则名称', 'Enter a rule name') })
     .max(100),
   enabled: z.boolean().default(true),
-  accountIds: z.array(z.number().int()).nullish(),
+  accountIds: z.array(z.number().int()).min(1, { error: () => L('请选择邮箱', 'Select a mailbox') }).nullish(),
   match: z.enum(['all', 'any']).default('all'),
   conditions: z
     .array(condition)
@@ -148,7 +148,7 @@ function testCondition(c: Rule['conditions'][number], { message: m, insight, lab
 }
 
 export function ruleMatches(rule: Pick<Rule, 'accountIds' | 'match' | 'conditions'>, ctx: Ctx): boolean {
-  if (rule.accountIds?.length && !rule.accountIds.includes(ctx.message.accountId)) return false;
+  if (rule.accountIds && !rule.accountIds.includes(ctx.message.accountId)) return false;
   if (!rule.conditions.length) return false;
   return rule.match === 'any' ? rule.conditions.some((c) => testCondition(c, ctx)) : rule.conditions.every((c) => testCondition(c, ctx));
 }
@@ -161,8 +161,9 @@ export function usesAi(rule: Pick<Rule, 'conditions' | 'actions'>) {
 export function ruleVisible(scope: Scope, r: Pick<Rule, 'accountIds'>) {
   const allowed = scope.accountIds;
   if (scope.system) return true;
-  if (r.accountIds === null) return Boolean(scope.allAccounts);
-  return Boolean(r.accountIds?.length && r.accountIds.every((id) => allowed?.includes(id)));
+  // 过户后显式范围可能被清空，允许本人重新选择邮箱。
+  if (!r.accountIds?.length) return Boolean(scope.allAccounts);
+  return r.accountIds.every((id) => allowed?.includes(id));
 }
 
 export function assertRuleScope(scope: Scope, accountIds: number[] | null | undefined) {
