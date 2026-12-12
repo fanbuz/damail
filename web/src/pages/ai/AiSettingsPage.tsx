@@ -40,7 +40,8 @@ import { useEffect, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import { api, type AiChannel, type AiChannelStatus, type AiEffort, type AiProvider, type AiSettings, type Insight, type ModelPrice } from '../../api';
 import { InsightCard } from '../../components/Insight';
-import { modelChangesForChannel, updatePickedModels, type ModelFields } from '../../lib/aiModels';
+import { channelModels, reconcileModels } from '../../../../shared/aiModels.mjs';
+import { updatePickedModels, type ModelFields } from '../../lib/aiModels';
 import { fromNow } from '../../lib/format';
 import { horizontalForm, tip } from '../../lib/form';
 import { t } from '../../i18n';
@@ -134,11 +135,6 @@ const providerLabel = (p: AiProvider) =>
 const newId = () => Math.random().toString(36).slice(2, 10);
 
 const toChannelInput = ({ hasApiKey: _h, apiKeyHint: _k, ...ch }: ChannelDraft) => ch;
-
-// 说明按当前界面语言从 t.aiSettings.claudeHints 取
-const CLAUDE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
-
-const channelModels = (ch?: ChannelDraft) => (ch?.models.length ? ch.models : ch?.provider === 'anthropic' ? CLAUDE_MODELS : []);
 
 // 重新打开下拉框时显示整个渠道的模型，只有正在输入的文字才用于搜索。
 function ModelInput(props: AutoCompleteProps<string, { value: string; label: string }>) {
@@ -608,6 +604,7 @@ export function AiSettingsPage() {
     ...v,
     channels: channels.map(toChannelInput),
     channelId: v.channelId ?? '',
+    model: v.model?.trim() ?? '',
     assistantChannelId: v.assistantChannelId || null,
     assistantModel: v.assistantModel?.trim() || null,
     assistantEffort: v.assistantEffort || null,
@@ -622,7 +619,7 @@ export function AiSettingsPage() {
     try {
       await api('/api/admin/ai', { method: 'PUT', body: payload(values) });
       message.success(t.common.saved);
-      await qc.invalidateQueries({ queryKey: ['ai-settings'] });
+      await Promise.all([qc.invalidateQueries({ queryKey: ['ai-settings'] }), qc.invalidateQueries({ queryKey: ['assistant-models'] })]);
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -657,32 +654,23 @@ export function AiSettingsPage() {
     }
   };
 
-  // 默认渠道换了以后，原来的模型不在新渠道的列表里就换成列表里的第一个
-  const pickDefaultChannel = (id: string, list = channels) => {
-    const ch = list.find((c) => c.id === id);
-    const model = form.getFieldValue('model') as string | undefined;
-    if (ch?.models.length && !ch.models.includes(model ?? '')) form.setFieldValue('model', ch.models[0]);
-    else if (ch?.provider === 'anthropic' && !ch.models.length && !model?.startsWith('claude')) form.setFieldValue('model', CLAUDE_MODELS[0]!);
+  const updateChannels = (next: ChannelDraft[], ids: Partial<Pick<ModelFields, 'channelId' | 'assistantChannelId' | 'translateChannelId'>> = {}) => {
+    // Select 的 onChange 触发时表单里已经是新值，旧渠道取自本次渲染。
+    const values = form.getFieldsValue(true) as FormValues;
+    const selection = reconcileModels(
+      { ...values, channels, channelId, assistantChannelId, translateChannelId },
+      { ...values, channels: next, ...ids },
+    );
+    setChannels(next);
+    form.setFieldsValue({ ...selection, channelId: selection.channelId || undefined });
   };
 
   const saveChannel = (ch: ChannelDraft) => {
-    const previous = channels.find((c) => c.id === ch.id);
-    const next = previous ? channels.map((c) => (c.id === ch.id ? ch : c)) : [...channels, ch];
-    setChannels(next);
+    const exists = channels.some((c) => c.id === ch.id);
+    const next = exists ? channels.map((c) => (c.id === ch.id ? ch : c)) : [...channels, ch];
+    updateChannels(next, channels.length ? {} : { channelId: ch.id });
     setEditing(null);
-    if (!channelId) {
-      form.setFieldValue('channelId', ch.id);
-      pickDefaultChannel(ch.id, next);
-    } else if (previous) {
-      form.setFieldsValue(modelChangesForChannel(form.getFieldsValue(true), ch.id, channelModels(previous), channelModels(ch)));
-    }
     message.info(t.aiSettings.channelUpdated);
-  };
-
-  const removeChannel = (id: string) => {
-    setChannels(channels.filter((c) => c.id !== id));
-    if (assistantChannelId === id) form.setFieldsValue({ assistantChannelId: '', assistantModel: '' });
-    if (translateChannelId === id) form.setFieldsValue({ translateChannelId: '', translateModel: '' });
   };
 
   if (oldTab === 'requests' || oldTab === 'stats') return <Navigate to={`/ai/${oldTab}`} replace />;
@@ -838,17 +826,14 @@ export function AiSettingsPage() {
                     render: (_, ch) => (
                       <Space size={0}>
                         <Button type="text" size="small" icon={<EditOutlined />} aria-label={t.common.edit} onClick={() => setEditing(ch)} />
-                        <Tooltip title={ch.id === channelId ? t.aiSettings.cantDeleteDefault : undefined}>
-                          <Button
-                            type="text"
-                            size="small"
-                            danger
-                            icon={<DeleteOutlined />}
-                            aria-label={t.common.delete}
-                            disabled={ch.id === channelId}
-                            onClick={() => removeChannel(ch.id)}
-                          />
-                        </Tooltip>
+                        <Button
+                          type="text"
+                          size="small"
+                          danger
+                          icon={<DeleteOutlined />}
+                          aria-label={t.common.delete}
+                          onClick={() => updateChannels(channels.filter((c) => c.id !== ch.id))}
+                        />
                       </Space>
                     ),
                   },
@@ -882,9 +867,17 @@ export function AiSettingsPage() {
                       {t.aiSettings.defaultDesc}
                     </Typography.Paragraph>
                     <Form.Item name="channelId" label={t.aiSettings.channel} rules={[{ required: channels.length > 0, message: t.aiSettings.channelRequired }]}>
-                      <Select options={channelOptions} placeholder={t.aiSettings.addChannelFirst} onChange={(id: string) => pickDefaultChannel(id)} />
+                      <Select
+                        options={channelOptions}
+                        placeholder={channels.length ? t.aiSettings.channelRequired : t.aiSettings.addChannelFirst}
+                        onChange={(id: string) => updateChannels(channels, { channelId: id })}
+                      />
                     </Form.Item>
-                    <Form.Item name="model" label={t.aiSettings.model} rules={[{ required: true, message: t.aiSettings.modelRequired }]}>
+                    <Form.Item
+                      name="model"
+                      label={t.aiSettings.model}
+                      rules={[{ required: channels.length > 0, whitespace: true, message: t.aiSettings.modelRequired }]}
+                    >
                       <ModelInput options={modelOptions(defaultChannel)} placeholder={t.aiSettings.pickOrType} />
                     </Form.Item>
                     {!isOpenAI(defaultChannel?.provider) && (
@@ -912,7 +905,7 @@ export function AiSettingsPage() {
                     <Form.Item name="assistantChannelId" label={t.aiSettings.channel}>
                       <Select
                         options={[{ value: '', label: t.aiSettings.followChannel(defaultChannel?.name ?? null) }, ...channelOptions]}
-                        onChange={() => form.setFieldValue('assistantModel', '')}
+                        onChange={(id: string) => updateChannels(channels, { assistantChannelId: id })}
                       />
                     </Form.Item>
                     <Form.Item
@@ -954,7 +947,7 @@ export function AiSettingsPage() {
                     <Form.Item name="translateChannelId" label={t.aiSettings.channel}>
                       <Select
                         options={[{ value: '', label: t.aiSettings.followChannel(defaultChannel?.name ?? null) }, ...channelOptions]}
-                        onChange={() => form.setFieldValue('translateModel', '')}
+                        onChange={(id: string) => updateChannels(channels, { translateChannelId: id })}
                       />
                     </Form.Item>
                     <Form.Item

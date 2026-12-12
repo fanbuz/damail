@@ -17,21 +17,3 @@ export type ModelFields = {
   translateChannelId: string;
   translateModel?: string;
 };
-
-/** 只替换从当前渠道移除的模型，保留手填的模型名和跟随默认模型的空值。 */
-export function modelChangesForChannel(values: ModelFields, id: string, previous: string[], next: string[]) {
-  const channels = {
-    model: values.channelId,
-    assistantModel: values.assistantChannelId || values.channelId,
-    translateModel: values.translateChannelId || values.channelId,
-  };
-  const changes: Partial<ModelFields> = {};
-  for (const field of ['model', 'assistantModel', 'translateModel'] as const) {
-    if (channels[field] !== id) continue;
-    const model = values[field]?.trim();
-    if (!model && field !== 'model') continue;
-    if (model && (!previous.includes(model) || next.includes(model))) continue;
-    changes[field] = next[0] ?? '';
-  }
-  return changes;
-}
