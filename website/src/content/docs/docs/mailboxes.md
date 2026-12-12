@@ -56,6 +56,12 @@ Gmail supplies its own thread IDs. For other providers, DaMail uses reply and re
 
 Awaiting reply and AI search still open conversations. Thread links from notifications and reports open the full conversation. Returning to the mail list restores your preferred layout.
 
+## Reorder accounts
+
+Once you have at least two accounts, click the sort icon next to **Accounts** in the mail sidebar or go to **Settings → Accounts → Reorder accounts**. Drag accounts or use the arrows to move them. You can also sort by name or restore the original order.
+
+Click **Save** to use this order on every device where you sign in. New accounts appear at the end of the list. Your default sender stays the same.
+
 ## Sync behavior
 
 - Inboxes use IMAP IDLE, so new mail arrives within a second; junk is checked every minute (verification codes often land there); other folders are polled

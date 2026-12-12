@@ -65,10 +65,12 @@ import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiv
 import { useNewRelease } from '../hooks/updates';
 import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
 import { accountIconDomain, colorFor, folderLabel, sortFolders } from '../lib/format';
+import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
 import { labelHasName, labelName } from './Labels';
 import { AccountSettingsModal } from './AccountSettings';
+import { AccountOrderButton } from './AccountOrderButton';
 import { ASSISTANT_EXPANDED_KEY, Assistant, preloadAssistant, readAssistantPref, writeAssistantPref } from './Assistant';
 import { ComposeProvider, useCompose } from './Compose';
 import { NavContextMenu, type NavMenuTarget } from './NavContextMenu';
@@ -429,7 +431,9 @@ function Shell({ username }: { username: string }) {
     const lblsOpen = openKeys.includes('lbls') || selectedKey.startsWith('lbl:');
     const lblUnread = pinnedLabels.reduce((sum, l) => sum + labelCount(l.id).unread, 0);
     const count = (n: number, level: CountLevel = 'total') => (n > 0 ? <NavCount n={n} level={level} /> : null);
-    const group = (label: string, children: NonNullable<MenuProps['items']>) => [{ type: 'group' as const, label, children }];
+    const group = (label: ReactNode, children: NonNullable<MenuProps['items']>, key?: string) => [
+      { type: 'group' as const, ...(key ? { key } : {}), label, children },
+    ];
     const row = (text: string, extra: ReactNode) => (
       <Flex justify="space-between" align="center" gap={8}>
         <span>{text}</span>
@@ -510,7 +514,9 @@ function Shell({ username }: { username: string }) {
             })),
           ],
         },
-        ...(accountItems.length ? group(t.layout.mail.accounts, accountItems) : []),
+        ...(accountItems.length
+          ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data ?? []} compact />), accountItems, 'accounts')
+          : []),
       ],
       drafts: DRAFT_TABS.map((tab) => ({
         key: `/outbox?tab=${tab.key}`,
@@ -716,7 +722,7 @@ function Shell({ username }: { username: string }) {
   const panelHidden = collapsed || !hasPanel(section) || assistantFull;
   // 在别的分区或者面板收起时看不到未读数，在「邮件」图标上挂个红点
   const mailDot = (panelHidden || section !== 'mail') && totalUnread > 0;
-  const startCompose = () => compose({ mode: 'new', accountId: Number(params.get('account')) || accounts.data?.[0]?.id });
+  const startCompose = () => compose({ mode: 'new', accountId: Number(params.get('account')) || defaultSenderId(accounts.data) });
   const current = SECTIONS.find((x) => x.key === section)!;
 
   const railItem = (x: (typeof SECTIONS)[number]) => (
