@@ -31,6 +31,8 @@ function apply() {
   const dark = isDark();
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  // PWA 标题栏跟随明暗模式，颜色与 index.html 首屏保持一致。
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#1A1D24' : '#F0F4FA');
   listeners.forEach((l) => l());
 }
 
