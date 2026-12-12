@@ -170,7 +170,7 @@ export async function verifyIdpToken(p: Pick<IdentityProvider, 'issuer' | 'clien
 }
 export async function exchangeCode(p: IdentityProvider, code: string, verifier: string, nonce: string) {
   const d = await discovery(p);
-  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl(p), code_verifier: verifier, client_id: p.clientId });
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl(p), code_verifier: verifier });
   const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' };
   if (p.clientSecretEnc) {
     const secret = decryptSecret(p.clientSecretEnc);
@@ -178,9 +178,11 @@ export async function exchangeCode(p: IdentityProvider, code: string, verifier: 
     if (methods.includes('client_secret_basic')) {
       const encode = (s: string) => new URLSearchParams({ v: s }).toString().slice(2);
       headers.authorization = `Basic ${Buffer.from(`${encode(p.clientId)}:${encode(secret)}`).toString('base64')}`;
-    } else if (methods.includes('client_secret_post')) form.set('client_secret', secret);
-    else throw new SsoError('unsupported_client_auth');
-  }
+    } else if (methods.includes('client_secret_post')) {
+      form.set('client_id', p.clientId);
+      form.set('client_secret', secret);
+    } else throw new SsoError('unsupported_client_auth');
+  } else form.set('client_id', p.clientId);
   const result = await jsonRequest(d.token_endpoint, { method: 'POST', headers, body: form.toString() });
   if (typeof result.id_token !== 'string') throw new SsoError('missing_id_token');
   const idClaims = await verifyIdpToken(p, result.id_token, { nonce });

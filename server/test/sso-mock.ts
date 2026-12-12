@@ -9,7 +9,8 @@ export async function mockIdp() {
   const rotated = generateKeyPairSync('rsa', { modulusLength: 2048 });
   let issuer = '';
   const state = { alg: 'RS256', kid: 'rsa', key: rsa.privateKey, jwksRequests: 0, userinfoRequests: 0, jwksRotated: false, corruptPkce: false,
-    claims: {} as Record<string, unknown>, userinfo: {} as Record<string, unknown>, omitClaims: [] as string[], forge: false, beforeTokenResponse: undefined as (() => Promise<void>) | undefined };
+    claims: {} as Record<string, unknown>, userinfo: {} as Record<string, unknown>, omitClaims: [] as string[], forge: false, beforeTokenResponse: undefined as (() => Promise<void>) | undefined,
+    tokenAuthMethods: undefined as string[] | undefined, tokenAuthMethod: 'client_secret_basic' as 'client_secret_basic' | 'client_secret_post' | 'none' };
   const codes = new Map<string, URLSearchParams>();
   const jwt = (claims: Record<string, unknown>, options: { alg?: string; kid?: string; key?: KeyObject } = {}) => {
     const alg = options.alg ?? state.alg;
@@ -22,7 +23,7 @@ export async function mockIdp() {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, issuer);
     const json = (value: unknown, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)); };
-    if (url.pathname === '/.well-known/openid-configuration') return json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`, userinfo_endpoint: `${issuer}/userinfo`, end_session_endpoint: `${issuer}/logout`, token_endpoint_auth_methods_supported: ['client_secret_basic'] });
+    if (url.pathname === '/.well-known/openid-configuration') return json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks`, userinfo_endpoint: `${issuer}/userinfo`, end_session_endpoint: `${issuer}/logout`, token_endpoint_auth_methods_supported: state.tokenAuthMethods });
     if (url.pathname === '/jwks') {
       state.jwksRequests++;
       return json({ keys: [{ ...rsa.publicKey.export({ format: 'jwk' }), kid: 'rsa', use: 'sig' }, { ...ec.publicKey.export({ format: 'jwk' }), kid: 'ec', use: 'sig' }, ...(state.jwksRotated ? [{ ...rotated.publicKey.export({ format: 'jwk' }), kid: 'rotated', use: 'sig' }] : [])] });
@@ -37,9 +38,15 @@ export async function mockIdp() {
     if (url.pathname === '/token') {
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const form = new URLSearchParams(Buffer.concat(chunks).toString());
+      const authorization = req.headers.authorization;
+      if (/^Basic\s/i.test(authorization ?? '') && (form.has('client_id') || form.has('client_secret'))) return json({ error: 'invalid_request' }, 400);
+      const validClient = state.tokenAuthMethod === 'client_secret_basic'
+        ? authorization === `Basic ${Buffer.from('damail:secret').toString('base64')}`
+        : authorization === undefined && form.get('client_id') === 'damail' &&
+          (state.tokenAuthMethod === 'client_secret_post' ? form.get('client_secret') === 'secret' : !form.has('client_secret'));
+      if (!validClient) return json({ error: 'invalid_client' }, 401);
       const params = codes.get(form.get('code')!); codes.delete(form.get('code')!);
       if (!params || params.get('code_challenge_method') !== 'S256' || state.corruptPkce || params.get('code_challenge') !== createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') || form.get('redirect_uri') !== params.get('redirect_uri')) return json({ error: 'invalid_grant' }, 400);
-      if (req.headers.authorization !== `Basic ${Buffer.from('damail:secret').toString('base64')}`) return json({ error: 'invalid_client' }, 401);
       await state.beforeTokenResponse?.();
       const now = Math.floor(Date.now() / 1000);
       const claims: Record<string, unknown> = { iss: issuer, aud: 'damail', sub: 'employee-1', iat: now, exp: now + 300, nonce: params.get('nonce'), preferred_username: 'employee', email: 'employee@example.com', email_verified: true, name: 'Employee', groups: [], sid: 'sid-1', ...state.claims };
@@ -52,5 +59,5 @@ export async function mockIdp() {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { issuer, state, jwt, rsa, ec, rotated, reset() { Object.assign(state, { alg: 'RS256', kid: 'rsa', key: rsa.privateKey, claims: {}, userinfo: {}, omitClaims: [], corruptPkce: false, forge: false, beforeTokenResponse: undefined }); }, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }) };
+  return { issuer, state, jwt, rsa, ec, rotated, reset() { Object.assign(state, { alg: 'RS256', kid: 'rsa', key: rsa.privateKey, claims: {}, userinfo: {}, omitClaims: [], corruptPkce: false, forge: false, beforeTokenResponse: undefined, tokenAuthMethods: undefined, tokenAuthMethod: 'client_secret_basic' }); }, close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }) };
 }

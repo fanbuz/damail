@@ -30,7 +30,7 @@ export type AppEnv = { Variables: { auth: AuthContext } };
 const sessionUsers = new WeakMap<Context, NonNullable<Awaited<ReturnType<typeof activeUser>>>>();
 const COOKIE = 'dm_session';
 const SESSION_SCOPES = ['read', 'organize', 'draft', 'send', 'automation', 'admin'];
-const SESSION_TTL = 30 * 24 * 3600;
+export const SESSION_TTL = 30 * 24 * 3600;
 export const passwordChangeRequired = (c: Context) => c.json({ error: 'password_change_required' }, 403);
 
 /** 由认证状态变更立即唤醒或中断本进程里的流。 */
@@ -97,14 +97,24 @@ export async function issueSession(c: Context, verified: { id: number; passwordH
   const user = await loadSessionState(userId);
   if (!user || user.disabledAt || (ssoSessionId && user.breakGlass) || user.passwordHash !== verified.passwordHash) return false;
   if (proof !== 'password' && user.sessionEpoch !== verified.sessionEpoch) return false;
+  const session = ssoSessionId ? await db.query.ssoSessions.findFirst({
+    where: and(eq(ssoSessions.id, ssoSessionId), eq(ssoSessions.userId, userId)),
+    columns: { expiresAt: true },
+  }) : undefined;
+  if (ssoSessionId && !session) return false;
+  const now = Date.now();
+  const localExpiry = now + SESSION_TTL * 1000;
+  const expiresAt = Math.min(localExpiry, session?.expiresAt.getTime() ?? localExpiry);
+  const maxAge = Math.floor((expiresAt - now) / 1000);
+  if (maxAge <= 0) return false;
   remember(userId, user);
-  const token = signSession({ uid: userId, exp: Math.floor(Date.now() / 1000) + SESSION_TTL, pv: sessionVersion(user), ...(ssoSessionId ? { ssoSessionId } : {}) } satisfies SessionPayload);
+  const token = signSession({ uid: userId, exp: Math.floor(expiresAt / 1000), pv: sessionVersion(user), ...(ssoSessionId ? { ssoSessionId } : {}) } satisfies SessionPayload);
   setCookie(c, COOKIE, token, {
     httpOnly: true,
     sameSite: 'Lax',
     secure: config.cookieSecure,
     path: '/',
-    maxAge: SESSION_TTL,
+    maxAge,
   });
   return true;
 }
@@ -156,7 +166,9 @@ export async function lockVerifiedSession(c: Context, tx: Parameters<Parameters<
   await tx.execute(sql`SELECT 1 FROM users WHERE id = ${verified.id} FOR UPDATE`);
   const current = await tx.query.users.findFirst({ where: eq(users.id, verified.id) });
   if (!current || current.disabledAt || (current.mustChangePassword && !options?.allowTemporary) || current.sessionEpoch !== verified.sessionEpoch) return false;
-  const ssoId = sessionPayload(c)?.ssoSessionId;
+  const payload = sessionPayload(c);
+  if (!payload || payload.exp < Date.now() / 1000) return false;
+  const ssoId = payload.ssoSessionId;
   return !ssoId || (!current.breakGlass && Boolean(await tx.query.ssoSessions.findFirst({
     where: and(eq(ssoSessions.id, ssoId), eq(ssoSessions.userId, verified.id), gt(ssoSessions.expiresAt, new Date())),
     columns: { id: true },

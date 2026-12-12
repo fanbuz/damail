@@ -21,10 +21,35 @@ async function begin(browser: Browser, link = false) {
   const start = await json(browser, `/api/auth/sso/company/${link ? 'link/start?redirect=/settings/accounts' : 'start?redirect=/mail'}`, link ? 'POST' : 'GET');
   const authorize = link ? (await start.json()).url : start.headers.get('location');
   assert.ok(authorize, await start.text().catch(() => ''));
+  assert.equal(new URL(authorize).searchParams.has('max_age'), false);
   const response = await fetch(authorize, { redirect: 'manual' });
   return response.headers.get('location')!;
 }
 async function sso(browser: Browser = new Browser(env.base)) { return browser.request(await begin(browser)); }
+function sessionCookieAge(response: Response) {
+  const cookie = response.headers.getSetCookie().find((value) => value.startsWith('dm_session='));
+  assert.ok(cookie);
+  const match = /(?:^|;\s*)Max-Age=(\d+)/i.exec(cookie);
+  assert.ok(match);
+  return Number(match[1]);
+}
+async function checkSsoLifetime(duration: number) {
+  const browser = new Browser(env.base);
+  const start = Date.now();
+  const response = await sso(browser);
+  assert.equal(response.status, 303, await response.text());
+  const { verifySession } = await import('../src/lib/crypto.js');
+  const payload = verifySession<{ exp: number; ssoSessionId: string }>(browser.cookies.get('dm_session')!);
+  assert.ok(payload?.ssoSessionId);
+  const table = env.schema.ssoSessions;
+  const session = await env.db.query.ssoSessions.findFirst({ where: eq(table.id, payload.ssoSessionId) });
+  assert.ok(session);
+  assert.ok(session.expiresAt.getTime() >= start + duration * 1000 && session.expiresAt.getTime() <= Date.now() + duration * 1000);
+  assert.equal(payload.exp, Math.floor(session.expiresAt.getTime() / 1000));
+  const cookieAge = sessionCookieAge(response);
+  assert.ok(cookieAge > 0 && cookieAge <= duration);
+  return { browser, session };
+}
 before(async () => {
   env = await setup({ MCP_OAUTH_ENABLED: 'true' });
   idp = await mockIdp(); admin = new Browser(env.base);
@@ -41,6 +66,7 @@ test('admin creates encrypted provider and tests discovery; public metadata has 
   providerData = { slug: 'company', name: 'Company', issuer: idp.issuer, clientId: 'damail', clientSecret: 'secret', enabled: true, jitProvisioning: true };
   const r = await json(admin, '/api/admin/sso/providers', 'POST', providerData); assert.equal(r.status, 201);
   const p = await r.json(); providerId = p.id; assert.equal(p.clientSecret, undefined); assert.equal(p.clientSecretEnc, undefined);
+  assert.equal(p.sessionMaxAgeSec, null);
   const saved = await env.db.query.identityProviders.findFirst({ where: eq(env.schema.identityProviders.id, providerId) }); assert.ok(saved!.clientSecretEnc); assert.notEqual(saved!.clientSecretEnc, 'secret');
   assert.equal((await json(admin, `/api/admin/sso/providers/${providerId}/test`, 'POST')).status, 200);
   assert.deepEqual(await (await json(admin, '/api/auth/sso/providers')).json(), [{ slug: 'company', name: 'Company' }]);
@@ -54,6 +80,80 @@ test('Authorization Code + PKCE creates JIT member and signs existing session; n
   assert.equal(reset.status, 409);
   assert.deepEqual(await reset.json(), { error: 'password_login_disabled' });
   assert.equal((await login(new Browser(env.base), 'employee')).status, 401);
+});
+test('token endpoint accepts one client authentication method per request', async () => {
+  const mixed = await fetch(`${idp.issuer}/token`, {
+    method: 'POST',
+    headers: { authorization: `Basic ${Buffer.from('damail:secret').toString('base64')}` },
+    body: new URLSearchParams({ client_id: 'damail' }),
+  });
+  assert.equal(mixed.status, 400);
+  assert.deepEqual(await mixed.json(), { error: 'invalid_request' });
+
+  const methods = ['client_secret_basic', 'client_secret_post', 'none'] as const;
+  try {
+    for (const method of methods) {
+      idp.state.tokenAuthMethod = method;
+      idp.state.tokenAuthMethods = method === 'client_secret_basic' ? ['client_secret_post', method] : [method];
+      await updateProvider({ clientSecret: method === 'none' ? '' : 'secret' });
+      const response = await sso();
+      assert.equal(response.status, 303, `${method}: ${await response.text()}`);
+    }
+  } finally {
+    idp.reset();
+    await updateProvider({ clientSecret: 'secret' });
+  }
+});
+test('SSO session expiry is provider-specific and affects new sign-ins only', async () => {
+  const defaultAge = 30 * 86400;
+  const { browser: beforeChange, session: existing } = await checkSsoLifetime(defaultAge);
+  const passwordBrowser = new Browser(env.base);
+  const passwordLogin = await login(passwordBrowser, 'bob');
+  assert.equal(passwordLogin.status, 200);
+  assert.equal(sessionCookieAge(passwordLogin), defaultAge);
+
+  try {
+    await updateProvider({ sessionMaxAgeSec: 3600 });
+    const current = await json(admin, `/api/admin/sso/providers/${providerId}`);
+    assert.equal((await current.json()).sessionMaxAgeSec, 3600);
+    const { browser, session } = await checkSsoLifetime(3600);
+    const table = env.schema.ssoSessions;
+    assert.deepEqual(await env.db.query.ssoSessions.findFirst({ where: eq(table.id, existing.id) }), existing);
+    assert.equal((await json(browser, '/api/v1/accounts')).status, 200);
+    await env.db.update(table).set({ expiresAt: new Date(Date.now() - 1) }).where(eq(table.id, session.id));
+    assert.equal((await json(browser, '/api/v1/accounts')).status, 401);
+    assert.equal((await (await json(browser, '/api/auth/status')).json()).user, null);
+    assert.equal((await json(beforeChange, '/api/v1/accounts')).status, 200);
+    assert.equal((await json(passwordBrowser, '/api/v1/accounts')).status, 200);
+  } finally {
+    await updateProvider({ sessionMaxAgeSec: null });
+  }
+  await checkSsoLifetime(defaultAge);
+});
+test('provider management accepts valid lifetimes and rejects invalid input', async () => {
+  const endpoint = '/api/admin/sso/providers';
+  for (const value of [299, 30 * 86400 + 1, 300.5, '3600']) {
+    const body = { ...providerData, slug: 'expiry-test', sessionMaxAgeSec: value };
+    const create = await json(admin, endpoint, 'POST', body);
+    const update = await json(admin, `${endpoint}/${providerId}`, 'PUT', body);
+    for (const response of [create, update]) {
+      assert.equal(response.status, 400);
+      assert.deepEqual(await response.json(), { error: 'invalid_session_max_age' });
+    }
+  }
+  try {
+    for (const value of [300, 30 * 86400]) {
+      await updateProvider({ sessionMaxAgeSec: value });
+      const response = await json(admin, `${endpoint}/${providerId}`);
+      assert.equal((await response.json()).sessionMaxAgeSec, value);
+    }
+    const { sessionMaxAgeSec: _, ...legacyInput } = providerData;
+    const response = await json(admin, `${endpoint}/${providerId}`, 'PUT', legacyInput);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).sessionMaxAgeSec, 30 * 86400);
+  } finally {
+    await updateProvider({ sessionMaxAgeSec: null });
+  }
 });
 test('same subject signs into existing identity; same email and username never binds local account', async () => {
   idp.state.claims = { sub: 'local-collision', preferred_username: 'BOB', email: 'bob@example.com' };
@@ -72,6 +172,8 @@ test('allowed email domains and verification block login', async () => {
   idp.state.claims = { email_verified: false }; assert.equal((await sso()).status, 403);
   await updateProvider({ requireEmailVerified: false });
   assert.equal((await sso()).status, 403);
+  await updateProvider({ allowedEmailDomains: [] });
+  assert.equal((await sso()).status, 303);
   idp.reset(); await updateProvider({ allowedEmailDomains: [], requireEmailVerified: true });
 });
 test('redirects must be relative and state is cookie-bound and one-use', async () => {
@@ -137,6 +239,38 @@ test('active linking is session-bound, does not grant roles, and supports safe u
   const rejected = await sso(); assert.equal(rejected.status, 403); assert.deepEqual(await rejected.json(), { error: 'identity_revoked' });
   const replay = await begin(bob, true); bob.cookies.delete('dm_session'); assert.equal((await bob.request(replay)).status, 403);
   idp.reset(); await sso(member); const only = await (await json(member, '/api/auth/sso/identities')).json(); assert.equal((await json(member, `/api/auth/sso/identities/${only.items[0].id}`, 'DELETE')).status, 409);
+});
+test('unlink keeps the current SSO expiry or ends the session when its identity is removed', async () => {
+  const bind = async (subject: string) => {
+    const response = await json(admin, `/api/admin/sso/users/${env.users.bob.id}/identities`, 'POST', { providerId, subject });
+    assert.equal(response.status, 201);
+    return (await response.json()).id;
+  };
+  const currentId = await bind('bob-current-sso');
+  const otherId = await bind('bob-other-sso');
+  try {
+    await updateProvider({ sessionMaxAgeSec: 3600 });
+    idp.state.claims = { sub: 'bob-current-sso' };
+    const { browser, session } = await checkSsoLifetime(3600);
+    const unlink = (id: number) => json(browser, `/api/auth/sso/identities/${id}`, 'DELETE');
+
+    const reissued = await unlink(otherId);
+    assert.equal(reissued.status, 200);
+    assert.ok(sessionCookieAge(reissued) <= 3600);
+    const { verifySession } = await import('../src/lib/crypto.js');
+    const payload = verifySession<{ exp: number; ssoSessionId: string }>(browser.cookies.get('dm_session')!);
+    assert.ok(payload);
+    assert.equal(payload.ssoSessionId, session.id);
+    assert.equal(payload.exp, Math.floor(session.expiresAt.getTime() / 1000));
+    assert.equal((await json(browser, '/api/v1/accounts')).status, 200);
+
+    assert.equal((await unlink(currentId)).status, 200);
+    assert.equal(browser.cookies.has('dm_session'), false);
+    assert.equal((await json(browser, '/api/v1/accounts')).status, 401);
+  } finally {
+    idp.reset();
+    await updateProvider({ sessionMaxAgeSec: null });
+  }
 });
 test('groups synchronize roles; last active administrator cannot be demoted', async () => {
   await updateProvider({ adminGroups: ['admins'] });

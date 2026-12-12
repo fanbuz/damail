@@ -45,10 +45,14 @@ after(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-async function legacy(withUser: boolean, version = 29) {
-  await database.pool.query('DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS drizzle CASCADE; CREATE SCHEMA public');
+async function migrateToVersion(version: number) {
   writeFileSync(path.join(oldFolder, 'meta/_journal.json'), JSON.stringify({ ...journal, entries: journal.entries.filter((e) => e.idx <= version) }));
   await migrate(database.db, { migrationsFolder: oldFolder });
+}
+
+async function legacy(withUser: boolean, version = 29) {
+  await database.pool.query('DROP SCHEMA IF EXISTS public CASCADE; DROP SCHEMA IF EXISTS drizzle CASCADE; CREATE SCHEMA public');
+  await migrateToVersion(version);
   const passwordHash = await crypto.hashPassword(password);
   if (withUser) await database.pool.query('INSERT INTO users(username,password_hash,locale) VALUES ($1,$2,$3)', ['legacy', passwordHash, 'en']);
   await database.pool.query(`
@@ -89,7 +93,15 @@ async function verifyOwnership() {
   assert.deepEqual((await database.pool.query('SELECT payload FROM jobs')).rows[0].payload, { messageId: 1, userId: 1 });
 }
 
-test('0029 → 0033 单用户存量数据、凭证范围与设置升级后保持一致，重复启动幂等', async () => {
+async function verifySsoSessionMaxAgeColumn() {
+  const { rows } = await database.pool.query(`
+    SELECT data_type, is_nullable, column_default FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'identity_providers' AND column_name = 'session_max_age_sec'
+  `);
+  assert.deepEqual(rows, [{ data_type: 'integer', is_nullable: 'YES', column_default: null }]);
+}
+
+test('0029 → 0034 单用户存量数据、凭证范围与设置升级后保持一致，重复启动幂等', async () => {
   const { keys, token } = await legacy(true);
   const { PgAdapter } = await import('../src/oauth/adapter.js');
   const grants = [{ id: 'old-grant', accountIds: null }, { id: 'old-grant-selected', accountIds: [2] }];
@@ -109,6 +121,7 @@ test('0029 → 0033 单用户存量数据、凭证范围与设置升级后保持
   await database.runMigrations();
   assert.deepEqual((await database.pool.query('SELECT count(*) FROM drizzle.__drizzle_migrations')).rows, migrationCount.rows);
   assert.equal(Number(migrationCount.rows[0].count), journal.entries.length);
+  await verifySsoSessionMaxAgeColumn();
   await verifyOwnership();
   const user = (await database.pool.query('SELECT role,session_epoch,must_change_password,break_glass FROM users')).rows[0];
   assert.deepEqual(user, { role:'admin', session_epoch:0, must_change_password:false, break_glass:false });
@@ -155,14 +168,37 @@ test('0029 → 0033 单用户存量数据、凭证范围与设置升级后保持
   assert.equal(global.analysisEnabled,undefined); assert.equal(global.model,'old-model');
 });
 
-test('0023 → 0033 直接升级到最新版，旧密码指纹会话仍有效', async () => {
+test('0023 → 0034 直接升级到最新版，旧密码指纹会话仍有效', async () => {
   const { token } = await legacy(true, 23);
   await database.runMigrations();
   await verifyOwnership();
   assert.equal(Number((await database.pool.query('SELECT count(*) FROM drizzle.__drizzle_migrations')).rows[0].count), journal.entries.length);
+  await verifySsoSessionMaxAgeColumn();
   assert.deepEqual((await database.pool.query('SELECT must_change_password,break_glass FROM users')).rows[0], { must_change_password: false, break_glass: false });
   const state = await app.request('/api/auth/status', { headers: { cookie: `dm_session=${token}` } });
   assert.deepEqual(await state.json(), { needsSetup: false, multiUser: false, user: { id: 1, username: 'legacy', locale: 'en', role: 'admin' } });
+});
+
+test('0033 → 0034 存量身份源沿用默认有效期，已有 SSO 会话原样保留', async () => {
+  const { token } = await legacy(true);
+  await migrateToVersion(33);
+  const { rows: [provider] } = await database.pool.query(`
+    INSERT INTO identity_providers (slug, name, issuer, client_id, enabled)
+    VALUES ('company', 'Company', 'https://identity.example.com', 'client', true) RETURNING id
+  `);
+  const expiresAt = new Date(Date.now() + 3600_000);
+  await database.pool.query(`
+    INSERT INTO sso_sessions (id, user_id, provider_id, subject, expires_at)
+    VALUES ('legacy-sso', 1, $1, 'test-member', $2)
+  `, [provider.id, expiresAt]);
+  await database.runMigrations();
+  assert.deepEqual((await database.pool.query('SELECT session_max_age_sec FROM identity_providers')).rows, [{ session_max_age_sec: null }]);
+  assert.deepEqual((await database.pool.query('SELECT expires_at FROM sso_sessions')).rows, [{ expires_at: expiresAt }]);
+  const payload = crypto.verifySession<{ uid: number; exp: number; pv: string }>(token);
+  assert.ok(payload);
+  const ssoToken = crypto.signSession({ ...payload, ssoSessionId: 'legacy-sso' });
+  const response = await app.request('/api/v1/accounts', { headers: { cookie: `dm_session=${ssoToken}` } });
+  assert.equal(response.status, 200);
 });
 
 test('零用户但存在旧数据时迁移成功，setup 原样认领并收紧 NOT NULL', async () => {

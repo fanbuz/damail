@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { actorOf, requireAdmin, requireSession, disconnectUserStreams, type AppEnv } from '../auth/index.js';
+import { actorOf, requireAdmin, requireSession, disconnectUserStreams, SESSION_TTL, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
@@ -26,6 +26,8 @@ const providerInput = z.object({
   jitProvisioning: z.boolean().default(false), defaultRole: z.enum(['admin', 'member']).default('member'),
   adminGroups: z.array(z.string().min(1).max(200)).max(100).default([]),
   requireEmailVerified: z.boolean().default(true), enabled: z.boolean().default(false),
+  sessionMaxAgeSec: z.number('invalid_session_max_age').int('invalid_session_max_age')
+    .min(300, 'invalid_session_max_age').max(SESSION_TTL, 'invalid_session_max_age').nullable().optional(),
 });
 function publicProvider(p: IdentityProvider) {
   const { clientSecretEnc, ...rest } = p;

@@ -51,15 +51,31 @@ Use the public DaMail address already configured through `PUBLIC_URL`. For a pro
 
 The settings page displays the callback and logout addresses with copy buttons. Register exact URLs at the IdP. Changing the URL identifier changes these URLs. **Test connection** fetches discovery and JWKS; it does not authenticate the client or verify its secret. Finish with an actual sign-in using a test member before enabling the password restriction.
 
-Discovery comes from `<issuer>/.well-known/openid-configuration`. The discovery issuer must match exactly, including any trailing slash. DaMail uses Authorization Code with PKCE S256, state and nonce. Client authentication supports `client_secret_basic` and `client_secret_post`; a public client can omit the secret. Signed ID tokens must use RS256, ES256 or PS256. Unsigned and HMAC tokens are rejected. Discovery/JWKS cache for five minutes; an unknown key ID triggers a JWKS refresh.
+Discovery comes from `<issuer>/.well-known/openid-configuration`. The discovery issuer must match exactly, including any trailing slash. DaMail uses Authorization Code with PKCE S256, state and nonce. Signed ID tokens must use RS256, ES256 or PS256. Unsigned and HMAC tokens are rejected. Discovery and JWKS are cached for five minutes. An unknown key ID triggers a JWKS refresh.
 
-Only administrators can configure identity endpoints. Requests use DaMail's bounded HTTP client and explicitly permit private networks, so an internal Keycloak/Authentik deployment is reachable. HTTPS is required except for local/private IP addresses, single-label service names and `.local` hostnames. HTTPS private DNS names work normally. Requests do not follow redirects. This setting grants the configured provider access to internal HTTP endpoints; use only a trusted IdP.
+DaMail uses the authentication methods advertised in discovery for the token endpoint. For a client with a secret, it prefers `client_secret_basic` and also defaults to Basic when discovery omits `token_endpoint_auth_methods_supported`. Each request uses one of these methods.
+
+| Method | Where DaMail sends the client information |
+| --- | --- |
+| `client_secret_basic` | Client ID and secret in the HTTP `Authorization: Basic` header only. |
+| `client_secret_post` | `client_id` and `client_secret` in the form body. |
+| `none` | Public client with an empty secret. Only `client_id` in the form body. |
+
+Only administrators can configure identity endpoints. Requests use DaMail's bounded HTTP client and explicitly permit private networks, so a private identity provider is reachable. HTTPS is required except for local/private IP addresses, single-label service names and `.local` hostnames. HTTPS private DNS names work normally. Requests do not follow redirects. Configure only trusted identity providers because DaMail can reach internal HTTP endpoints.
+
+## SSO session lifetime
+
+Set **SSO session lifetime** for each provider in **Settings → Single sign-on**. The default is 30 days, and the administration API accepts whole seconds from 300 to 2,592,000. Changes apply to new sign-ins. Existing sessions keep their original expiry.
+
+When the DaMail session expires, sign in again through the identity provider. An active session there usually allows sign-in without a prompt. For an identity provider without Back-Channel Logout, use a shorter lifetime such as 8–12 hours.
 
 ## Scopes, claims and roles
 
-Request `openid profile email`. Map the username, email, display name and groups claim names in settings; defaults are `preferred_username`, `email`, `name`, `groups`. Dot-separated nested names, such as `realm_access.roles`, are supported. An exact claim name takes precedence over a nested path. `sub` always comes from the validated ID token and is not configurable.
+Request `openid profile email`. Map the username, email, display name and groups claim names in settings. The defaults are `preferred_username`, `email`, `name`, `groups`. Dot-separated nested names, such as `profile.groups`, are supported. An exact claim name takes precedence over a nested path. `sub` always comes from the validated ID token and is not configurable.
 
 If needed, DaMail obtains missing profile claims from UserInfo and requires its `sub` to equal the ID token subject. ID token claims take precedence. Verified email is required by default: the claim must be the boolean `email_verified: true`. Providers that do not supply this claim require an explicit administrator decision to turn that requirement off. Email domain restrictions require a verified email and match exact domains on every sign-in and binding.
+
+If the identity provider always returns `email_verified: false`, use its application access policy to control who can sign in. Turn off **Require verified email** and leave **Allowed email domains** empty. DaMail matches existing accounts by identity provider and subject, so someone presenting the same email address cannot take over an existing account through automatic linking.
 
 JIT creates members by default. A configured default role applies only to new JIT users. When administrator groups are configured, matching groups grant `admin` and nonmatching users become `member` on each SSO login. Empty administrator groups leave existing roles unchanged. A login that would demote the last active administrator is rejected. Linking an identity to a logged-in account does not change its role.
 
@@ -91,7 +107,7 @@ The minimum supported subset is:
 | `Users` | GET list, POST |
 | `Users/{id}` | GET, PUT, PATCH, DELETE |
 
-List filters support `userName eq "alice"` (case-insensitive) and `externalId eq "staff-42"`. Pagination uses one-based `startIndex` and `count`, capped at 200; `count=0` returns only the total. PATCH supports add/replace/remove for supported profile fields, replace `active`, `userName`, `name`, `emails`, object values without a path, and paths such as `name.givenName` or `emails[type eq "work"].value`. Entra-style string booleans and case-insensitive operation names are accepted. Groups, bulk, sorting, ETags and password changes are not implemented. Groups return 501 and are not advertised.
+List filters support `userName eq "alice"` (case-insensitive) and `externalId eq "staff-42"`. Pagination uses one-based `startIndex` and `count`, capped at 200. Use `count=0` to get only the total. PATCH supports add/replace/remove for supported profile fields, replace `active`, `userName`, `name`, `emails`, object values without a path, and paths such as `name.givenName` or `emails[type eq "work"].value`. String booleans and case-insensitive operation names are accepted. Groups, bulk, sorting, ETags and password changes are not implemented. Groups return 501 and are not advertised.
 
 To match a pre-provisioned account at its first SSO login, include the exact OIDC subject in this extension (or pre-bind it as an administrator):
 
@@ -158,21 +174,11 @@ For RP-initiated logout, an SSO session offers an optional platform logout when 
 
 Back-channel logout accepts a signed `logout_token` with the expected issuer and audience, a recent `iat`, a valid `exp`, a unique `jti`, the standard logout event, and `sub` or `sid`. Tokens with a nonce or a reused `jti` are rejected. DaMail signs out the matching sessions from that identity provider. A `sid` scopes the request to one IdP session. Password sessions and sessions from other identity providers continue to work.
 
-## Keycloak example
+## Example identity provider configuration
 
-Create an OpenID Connect client in the intended realm. Enable the authorization-code flow and client authentication, require PKCE S256, and register the exact callback and post-logout URIs. Copy the realm issuer, client ID and secret to DaMail. Add a groups mapper if group-based roles are needed and configure the client's Backchannel Logout URL. Ensure email verification is actually completed before requiring verified email in DaMail. See the [Keycloak administration guide](https://www.keycloak.org/docs/latest/server_admin/).
+Register DaMail as an OpenID Connect client, enable Authorization Code with PKCE S256, and enter the exact callback and post-logout URLs. Use the provider's issuer, for example `https://identity.example.com`, and the registered client ID and secret. If you use group-based roles, inspect a test user's claims and configure the exact group values. Supply a complete groups claim for role synchronization.
 
-For example, an issuer can be `https://identity.example.com/realms/company`; group paths must match the exact values emitted by that realm. SCIM provisioning requires a separate SCIM-capable provisioning service or adapter that submits the same subject Keycloak issues to this client.
-
-## Microsoft Entra ID example
-
-Register a single-tenant web application, add the DaMail callback URI and create a client secret. Configure issuer `https://login.microsoftonline.com/<tenant-id>/v2.0` and the Application (client) ID. Avoid `common`/`organizations` because DaMail requires an exact issuer. Request `openid profile email` and configure the claims your tenant emits. See [Microsoft's OIDC reference](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc).
-
-Inspect an actual ID token before enabling email or group rules. If the tenant does not emit `email_verified`, either supply a trusted verified-email assertion through an identity broker or explicitly turn off the requirement for this provider. Use group object IDs when those are the values returned. Group overage responses are not resolved through Microsoft Graph; provide a complete groups claim, or keep group role synchronization off.
-
-For provisioning, use an enterprise application's SCIM configuration, set Tenant URL to the SCIM base URL and Secret Token to the generated token. Map the supported user attributes and disable group provisioning. See [Microsoft's SCIM setup guide](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups) and [attribute mappings](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/customize-application-attributes).
-
-**Do not map Entra `objectId`/`oid` to the OIDC subject extension unless it is actually the `sub` issued for this client.** Obtain the exact subject through a trusted integration/broker, or have an administrator pre-bind it. SCIM alone cannot infer an application's pairwise subject from an email or directory object ID. Without a subject binding, keep JIT off to avoid creating a separate JIT account.
+For SCIM, enter the base URL and the generated bearer token in your provisioning service. Map the supported user attributes and disable group provisioning. If the directory uses a separate object ID, send it as `externalId`. The OIDC subject extension requires the exact `sub` issued to this client. Obtain it through a trusted integration or pre-bind it in DaMail. Keep JIT off if SCIM owns account creation and the subject mapping is unavailable.
 
 ## Identity provider integration checklist
 
@@ -185,4 +191,4 @@ For provisioning, use an enterprise application's SCIM configuration, set Tenant
 7. Configure signed back-channel logout, verify replay rejection and optionally expose RP-initiated logout.
 8. Keep a local password administrator for recovery. Verify no-provider behavior before enabling SSO-only member login.
 
-Protocol references: [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html), [OIDC Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0.html), [SCIM protocol](https://www.rfc-editor.org/rfc/rfc7644).
+See the specifications for [OAuth 2.0](https://www.rfc-editor.org/rfc/rfc6749#section-2.3.1), [OIDC Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderMetadata), [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html), [OIDC Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0.html) and the [SCIM protocol](https://www.rfc-editor.org/rfc/rfc7644).

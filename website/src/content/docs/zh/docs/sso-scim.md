@@ -51,15 +51,31 @@ DaMail 不提供带默认密码的预置账户：共享的默认凭据容易被�
 
 设置页展示回调与登出地址，支持复制。请在身份平台登记完整地址；修改 URL 标识会改变这些地址。「测试连接」只获取 discovery 和 JWKS，不验证 Client Secret。开启成员密码限制前，请使用测试成员完成一次真实登录。
 
-Discovery 地址为 `<issuer>/.well-known/openid-configuration`，返回的 issuer 必须与配置精确一致，包括末尾斜杠。登录使用 Authorization Code + PKCE S256、state 和 nonce。客户端认证支持 `client_secret_basic`、`client_secret_post`；公共客户端可不填密钥。ID Token 支持 RS256、ES256、PS256，拒绝无签名和 HMAC 签名。Discovery/JWKS 缓存五分钟，遇到未知 kid 自动刷新 JWKS。
+Discovery 地址为 `<issuer>/.well-known/openid-configuration`，返回的 issuer 必须与配置精确一致，包括末尾斜杠。登录使用 Authorization Code + PKCE S256、state 和 nonce。ID Token 支持 RS256、ES256、PS256，拒绝无签名和 HMAC 签名。Discovery/JWKS 缓存五分钟，遇到未知 kid 自动刷新 JWKS。
 
-只有管理员可以配置身份端点。请求使用项目已有的限时、限响应大小 HTTP 客户端，并明确允许内网，以支持内部 Keycloak、Authentik 等部署。除本机/内网 IP、单段服务名及 `.local` 域名外，要求 HTTPS；内网 DNS 名称使用 HTTPS 时正常支持。请求不跟随重定向。配置身份源意味着信任该源提供的内网端点，请使用可信 IdP。
+DaMail 根据 discovery 公布的方式向令牌端点认证客户端。配置了密钥时优先使用 `client_secret_basic`，discovery 未提供 `token_endpoint_auth_methods_supported` 时也默认使用 Basic。每个请求使用一种方式。
+
+| 方式 | 客户端信息的发送位置 |
+| --- | --- |
+| `client_secret_basic` | Client ID 和 Secret 只放在 HTTP `Authorization: Basic` 请求头。 |
+| `client_secret_post` | 表单中发送 `client_id` 和 `client_secret`。 |
+| `none` | 公共客户端留空密钥，表单中只发送 `client_id`。 |
+
+只有管理员可以配置身份端点。请求使用项目已有的限时、限响应大小 HTTP 客户端，并明确允许访问内网身份源。除本机/内网 IP、单段服务名及 `.local` 域名外，要求 HTTPS。内网 DNS 名称也可使用 HTTPS。请求不跟随重定向。配置身份源意味着信任该源提供的内网端点，请使用可信 IdP。
+
+## SSO 会话有效期
+
+在「设置 → 单点登录」中，可为每个身份源设置 **SSO 会话有效期**。默认 30 天，管理 API 接受 300 至 2,592,000 之间的整数秒数。新设置从下次登录起生效，已有会话按原时间到期。
+
+DaMail 会话到期后，用户需通过身份源重新登录。如果身份源会话仍然有效，通常可以无感完成。身份源不支持 Back-Channel Logout 时，建议使用较短的有效期，例如 8 到 12 小时。
 
 ## Scope、Claim 和角色
 
-默认请求 `openid profile email`。用户名、邮箱、姓名、群组 claim 默认分别为 `preferred_username`、`email`、`name`、`groups`。支持 `realm_access.roles` 这样的点分嵌套路径；同名完整 claim 优先。用户 subject 始终使用校验后的 ID Token `sub`，不可改成邮箱或其他 claim。
+默认请求 `openid profile email`。用户名、邮箱、姓名、群组 claim 默认分别为 `preferred_username`、`email`、`name`、`groups`。支持 `profile.groups` 这样的点分嵌套路径，同名完整 claim 优先。用户 subject 始终使用校验后的 ID Token `sub`，不可改成邮箱或其他 claim。
 
 缺少必要资料时调用 UserInfo，并要求返回的 `sub` 与 ID Token 一致。两者重叠时以 ID Token 为准。默认要求邮箱已验证：必须有布尔值 `email_verified: true`；身份源不提供该属性时，需要管理员明确决定是否关闭这一要求。邮箱域名限制要求验证邮箱，登录和绑定时按完整域名匹配。
+
+如果身份源的 `email_verified` 始终返回 `false`，请在身份源侧通过应用授权控制准入，并在 DaMail 关闭「要求邮箱已验证」、留空「允许的邮箱域名」。DaMail 按身份源和 subject 匹配已有账户，仅声明相同邮箱无法自动绑定并接管已有账户。
 
 JIT 默认创建 member。默认角色只影响新建的 JIT 用户。配置了管理员群组时，每次 SSO 登录都同步角色：命中为 admin，未命中为 member；群组列表为空则保留已有角色。若同步会降级最后一个可用管理员，本次登录被拒绝。主动绑定身份不会改变当前账户角色。
 
@@ -91,7 +107,7 @@ JIT 默认创建 member。默认角色只影响新建的 JIT 用户。配置了�
 | `Users` | GET 列表、POST |
 | `Users/{id}` | GET、PUT、PATCH、DELETE |
 
-列表支持 `userName eq "alice"`（大小写不敏感）、`externalId eq "staff-42"`，以及从 1 开始的 `startIndex`、最大 200 的 `count`；`count=0` 只返回总数。PATCH 支持已实现资料属性的 add/replace/remove、替换 active/userName/name/emails、无 path 的对象值、`name.givenName` 和 `emails[type eq "work"].value` 等路径，兼容 Entra 的字符串布尔值与大小写 op。不实现 Groups、bulk、排序、ETag 或改密码。Groups 返回 501，也不在 ResourceTypes 中声明。
+列表支持 `userName eq "alice"`（大小写不敏感）、`externalId eq "staff-42"`，以及从 1 开始的 `startIndex`、最大 200 的 `count`。`count=0` 只返回总数。PATCH 支持已实现资料属性的 add/replace/remove、替换 active/userName/name/emails、无 path 的对象值、`name.givenName` 和 `emails[type eq "work"].value` 等路径，兼容字符串布尔值与不区分大小写的 op。不实现 Groups、bulk、排序、ETag 或改密码。Groups 返回 501，也不在 ResourceTypes 中声明。
 
 预建账户要在首次 SSO 时匹配，需携带精确 OIDC subject 扩展，或由管理员提前绑定：
 
@@ -158,21 +174,11 @@ DELETE 默认也只停用。实例开关「SCIM DELETE 物理删除用户」默�
 
 Back-channel logout 验证签名、issuer、audience、近期 `iat`、有效的 `exp`、唯一 `jti`、标准 logout event，以及 `sub` 或 `sid`。带有 nonce 或重复 `jti` 的令牌会被拒绝。DaMail 退出该身份源下匹配的会话。有 `sid` 时，范围限定为该 IdP 会话。密码会话和其他身份源的会话继续有效。
 
-## Keycloak 配置示例
+## 身份源配置示例
 
-在目标 realm 创建 OpenID Connect client，开启授权码流程和客户端认证，要求 PKCE S256，登记精确回调与登出返回地址。将 realm issuer、Client ID、Secret 填入 DaMail。需要角色同步时添加 groups mapper，并配置客户端 Backchannel Logout URL。要求邮箱已验证前，应确认用户已完成邮箱验证。具体界面见 [Keycloak 管理指南](https://www.keycloak.org/docs/latest/server_admin/)。
+在身份源登记 DaMail 的 OIDC 客户端，启用授权码流程与 PKCE S256，填写完整的回调与登出返回地址。在 DaMail 中填写发行者地址（例如 `https://identity.example.com`）、Client ID 和 Secret。使用群组同步角色时，先检查测试用户的 claim，填写精确的群组值，并确保身份源提供完整的群组声明。
 
-Issuer 示例为 `https://identity.example.com/realms/company`；群组路径必须匹配该 realm 实际输出。SCIM 由独立的同步服务或适配器提供，并提交 Keycloak 针对该 client 签发的相同 subject。
-
-## Entra ID 配置示例
-
-创建单租户 Web 应用注册，添加 DaMail 回调地址并创建客户端密钥。Issuer 使用 `https://login.microsoftonline.com/<tenant-id>/v2.0`，Client ID 使用 Application (client) ID。不要使用 `common` 或 `organizations`，因为 DaMail 要求精确 issuer。请求 `openid profile email`，并配置租户实际提供的属性。参考 [Microsoft OIDC 文档](https://learn.microsoft.com/en-us/entra/identity-platform/v2-protocols-oidc)。
-
-先检查真实 ID Token，再启用邮箱和群组规则。租户未提供 `email_verified` 时，可以通过可信身份代理补充已验证声明，或明确关闭该身份源的验证要求。若 groups 返回对象 ID，请填对象 ID；不自动向 Microsoft Graph 查询群组超限结果，应提供完整 groups，或关闭角色同步。
-
-在企业应用的 SCIM 预配配置中，将 Tenant URL 填为 SCIM 基础地址，Secret Token 填为 DaMail 生成的令牌；只映射支持的用户属性，关闭群组同步。参考 [Microsoft SCIM 配置指南](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/use-scim-to-provision-users-and-groups) 和 [属性映射](https://learn.microsoft.com/en-us/entra/identity/app-provisioning/customize-application-attributes)。
-
-**不能默认把 Entra `objectId`/`oid` 当作 OIDC `sub`。** 只有实际一致才可映射到 subject 扩展，否则需可信集成/身份代理提供此客户端的真实 subject，或管理员预绑定。SCIM 无法从邮箱或目录对象 ID 推导应用专属 subject；未绑定 subject 时请关闭 JIT，避免生成另一个独立账户。
+使用 SCIM 时，在同步服务填写 SCIM 基础 URL 和生成的 Bearer 令牌，映射已支持的用户属性，关闭群组同步。目录中的独立对象 ID 可写入 `externalId`。OIDC subject 扩展必须填写此客户端实际收到的 `sub`，可由可信集成提供，也可在 DaMail 由管理员预绑定。由 SCIM 负责开户但暂时没有 subject 映射时，请关闭 JIT。
 
 ## 身份源对接清单
 
@@ -185,4 +191,4 @@ Issuer 示例为 `https://identity.example.com/realms/company`；群组路径必
 7. 配置签名 back-channel logout，验证重放被拒绝；需要时提供 RP-initiated logout。
 8. 保留本地密码管理员应急。启用成员纯 SSO 登录前，验证未配置身份源时的原有行为。
 
-协议参考：[OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html)、[OIDC Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0.html)、[SCIM 协议](https://www.rfc-editor.org/rfc/rfc7644)。
+参阅 [OAuth 2.0](https://www.rfc-editor.org/rfc/rfc6749#section-2.3.1)、[OIDC Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderMetadata)、[OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html)、[OIDC Back-Channel Logout](https://openid.net/specs/openid-connect-backchannel-1_0.html)、[SCIM 协议](https://www.rfc-editor.org/rfc/rfc7644)。

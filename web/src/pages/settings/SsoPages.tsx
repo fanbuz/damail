@@ -10,6 +10,7 @@ import { fullDate } from '../../lib/format';
 export function ssoError(error: unknown) {
   if (error instanceof ApiError) {
     const mapped: Record<string, string> = { break_glass_protected: t.members.breakGlassProtected, last_login_method: t.sso.lastLoginMethod, last_admin: t.sso.lastAdmin, identity_already_bound: t.sso.identityTaken, provider_identity_immutable: t.sso.providerImmutable };
+    if (error.code === 'invalid_session_max_age') return t.sso.sessionMaxAgeInvalid;
     if (error.code && mapped[error.code]) return mapped[error.code];
   }
   return error instanceof Error ? error.message : t.sso.failed;
@@ -20,11 +21,20 @@ export function SsoAddresses({ provider }: { provider: IdentityProvider }) {
     <Typography.Text>{t.sso.backchannel}</Typography.Text><Typography.Paragraph copyable style={{ overflowWrap: 'anywhere' }}>{provider.backchannelLogoutUrl}</Typography.Paragraph>
   </Space>;
 }
-const defaults: ProviderInput = { slug: '', name: '', type: 'oidc', issuer: '', clientId: '', scopes: 'openid profile email', claims: { username: 'preferred_username', email: 'email', name: 'name', groups: 'groups' }, allowedEmailDomains: [], jitProvisioning: false, defaultRole: 'member', adminGroups: [], requireEmailVerified: true, enabled: false };
+const defaults: ProviderInput = { slug: '', name: '', type: 'oidc', issuer: '', clientId: '', scopes: 'openid profile email', claims: { username: 'preferred_username', email: 'email', name: 'name', groups: 'groups' }, allowedEmailDomains: [], jitProvisioning: false, defaultRole: 'member', adminGroups: [], requireEmailVerified: true, sessionMaxAgeSec: null, enabled: false };
 function ProviderDialog({ provider, close }: { provider: IdentityProvider | null; close: () => void }) {
   const [form] = Form.useForm<ProviderInput>();
   const qc = useQueryClient(); const { message } = App.useApp();
   const [busy, setBusy] = useState(false); const [error, setError] = useState<string>();
+  const sessionOptions = [
+    { value: 0, label: t.sso.sessionDefault },
+    ...[1, 8, 12].map((hours) => ({ value: hours * 3600, label: t.accountForm.hours(hours) })),
+    ...[1, 7, 30].map((days) => ({ value: days * 86400, label: t.sso.sessionDays(days) })),
+  ];
+  const savedDuration = provider?.sessionMaxAgeSec;
+  if (savedDuration != null && !sessionOptions.some((option) => option.value === savedDuration)) {
+    sessionOptions.push({ value: savedDuration, label: t.sso.sessionSeconds(savedDuration) });
+  }
   const submit = async (values: ProviderInput) => {
     setBusy(true); setError(undefined);
     try {
@@ -51,6 +61,10 @@ function ProviderDialog({ provider, close }: { provider: IdentityProvider | null
       <Form.Item name="defaultRole" label={t.sso.defaultRole}><Select options={(['member', 'admin'] as const).map((value) => ({ value, label: t.members.roles[value] }))} /></Form.Item>
       <Form.Item name="adminGroups" label={t.sso.adminGroups} extra={t.sso.adminGroupsHint}><Select mode="tags" tokenSeparators={[',']} /></Form.Item>
       <Form.Item name="requireEmailVerified" label={t.sso.verified} valuePropName="checked"><Switch /></Form.Item>
+      <Form.Item name="sessionMaxAgeSec" label={t.sso.sessionMaxAge} extra={t.sso.sessionMaxAgeHint}
+        getValueProps={(v: number | null | undefined) => ({ value: v ?? 0 })} normalize={(v: number) => v || null}>
+        <Select options={sessionOptions} />
+      </Form.Item>
       <Form.Item name="enabled" label={t.sso.enabled} valuePropName="checked"><Switch /></Form.Item>
       {provider && <SsoAddresses provider={provider} />}
     </Form>

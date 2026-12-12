@@ -3,7 +3,7 @@ export type IdentityProvider = {
   id: number; slug: string; name: string; type: 'oidc'; issuer: string; clientId: string; hasClientSecret: boolean;
   scopes: string; claims: { username: string; email: string; name: string; groups: string };
   allowedEmailDomains: string[]; jitProvisioning: boolean; defaultRole: 'admin' | 'member'; adminGroups: string[];
-  requireEmailVerified: boolean; enabled: boolean; callbackUrl: string; backchannelLogoutUrl: string;
+  requireEmailVerified: boolean; sessionMaxAgeSec: number | null; enabled: boolean; callbackUrl: string; backchannelLogoutUrl: string;
 };
 export type ProviderInput = Omit<IdentityProvider, 'id' | 'hasClientSecret' | 'callbackUrl' | 'backchannelLogoutUrl'> & { clientSecret?: string };
 export type Identity = { id: number; userId?: number; providerId: number; name: string; slug: string; subject: string; email: string | null; lastLoginAt: string | null };

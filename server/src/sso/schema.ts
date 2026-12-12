@@ -18,6 +18,7 @@ export const identityProviders = pgTable('identity_providers', {
   defaultRole: text().$type<'admin' | 'member'>().notNull().default('member'),
   adminGroups: text().array().notNull().default(sql`ARRAY[]::text[]`),
   requireEmailVerified: boolean().notNull().default(true),
+  sessionMaxAgeSec: integer(),
   enabled: boolean().notNull().default(false),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
