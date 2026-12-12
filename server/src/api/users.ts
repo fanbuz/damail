@@ -1,0 +1,144 @@
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { Hono, type Context } from 'hono';
+import { z } from 'zod';
+import { actorOf, issueSession, lockVerifiedSession, requireAdmin, requireSession, disconnectUserStreams, remember, verifiedSessionUser, type AppEnv } from '../auth/index.js';
+import { db } from '../db/index.js';
+import { accounts, users } from '../db/schema.js';
+import { audit } from '../lib/audit.js';
+import { hashPassword } from '../lib/crypto.js';
+import { finishMemberRemoval, refreshMemberAccess, removeMemberInTransaction, revokeMemberCredentials, setMemberAccess } from '../sso/lifecycle.js';
+import { getSsoPolicy, hasPassword, passwordLoginAllowed } from '../sso/settings.js';
+import { userLock } from '../sso/users.js';
+import { setBreakGlass } from '../admin/operations.js';
+import { credentials, confirmCurrentPassword } from './auth.js';
+import { ActionError } from '../services/actions.js';
+
+const role = z.enum(['admin', 'member']);
+// 角色和停用变更与密码重设使用独立入口。
+const patchInput = z.strictObject({ role: role.optional(), disabled: z.boolean().optional() })
+  .refine((body) => body.role !== undefined || body.disabled !== undefined);
+const publicMember = (u: typeof users.$inferSelect, accountCount = 0) => ({
+  id: u.id, username: u.username, role: u.role, locale: u.locale,
+  disabled: Boolean(u.disabledAt), breakGlass: u.breakGlass, createdAt: u.createdAt, accountCount,
+});
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function lockMemberChanges(tx: Tx, c: Context<AppEnv>) {
+  // 串行化成员变更，并在拿到锁后确认发起者仍有管理权限。
+  const userId = c.var.auth.userId;
+  const sessionEpoch = verifiedSessionUser(c)!.sessionEpoch;
+  await userLock(tx);
+  if (!(await lockVerifiedSession(c, tx))) throw new ActionError('admin_required', 403);
+  const active = await tx.query.users.findFirst({
+    where: and(eq(users.id, userId), eq(users.role, 'admin'), isNull(users.disabledAt), eq(users.mustChangePassword, false), eq(users.sessionEpoch, sessionEpoch)),
+    columns: { id: true },
+  });
+  if (!active) throw new ActionError('admin_required', 403);
+}
+
+async function requireAnotherAdmin(tx: Tx, target: typeof users.$inferSelect, actorId: number) {
+  if (target.role === 'admin' && !target.disabledAt) {
+    const count = await tx.$count(users, and(eq(users.role, 'admin'), isNull(users.disabledAt)));
+    if (count <= 1) throw new ActionError('last_admin', 409);
+  }
+  if (target.id === actorId) throw new ActionError('cannot_modify_self', 409);
+}
+
+export const userRoutes = new Hono<AppEnv>()
+  .use('/users', requireSession(), requireAdmin())
+  .use('/users/*', requireSession(), requireAdmin())
+  .get('/users', async (c) => {
+    const rows = await db.select().from(users).orderBy(users.id);
+    const counts = await db.select({ userId: accounts.userId, count: sql<number>`count(*)::int` }).from(accounts).groupBy(accounts.userId);
+    const policy = await getSsoPolicy();
+    return c.json({ items: rows.map((u) => ({
+      ...publicMember(u, counts.find((r) => r.userId === u.id)?.count ?? 0),
+      canResetPassword: hasPassword(u) && (u.role === 'admin' || !policy.disableMemberPassword),
+    })) });
+  })
+  .post('/users', async (c) => {
+    const body = credentials.pick({ username: true, password: true }).extend({ role: role.default('member') }).parse(await c.req.json());
+    const passwordHash = await hashPassword(body.password);
+    const [user] = await db.transaction(async (tx) => {
+      await lockMemberChanges(tx, c);
+      return tx.insert(users).values({ username: body.username, passwordHash, role: body.role, mustChangePassword: true })
+        .onConflictDoNothing({ target: users.username }).returning();
+    });
+    if (!user) return c.json({ error: 'username_taken' }, 409);
+    audit(actorOf(c.var.auth), 'user.create', { target: `user:${user.id}`, detail: { username: user.username, role: user.role } });
+    return c.json(publicMember(user), 201);
+  })
+  .patch('/users/:id', async (c) => {
+    const id = z.coerce.number().int().positive().parse(c.req.param('id'));
+    const body = patchInput.parse(await c.req.json());
+    const updated = await db.transaction(async (tx) => {
+      await lockMemberChanges(tx, c);
+      const u = await tx.query.users.findFirst({ where: eq(users.id, id) });
+      if (!u) throw new ActionError('not found', 404);
+      if (u.breakGlass) throw new ActionError('break_glass_protected', 409);
+      if (body.disabled || body.role === 'member') await requireAnotherAdmin(tx, u, c.var.auth.userId);
+      return setMemberAccess(tx, id, body);
+    });
+    const owned = await refreshMemberAccess(updated, body.disabled);
+    audit(actorOf(c.var.auth), body.disabled !== undefined ? 'user.disable' : 'user.update', { target: `user:${id}`, detail: { role: body.role, disabled: body.disabled } });
+    return c.json(publicMember(updated, owned.length));
+  })
+  .post('/users/:id/reset-password', async (c) => {
+    const id = z.coerce.number().int().positive().parse(c.req.param('id'));
+    if (id === c.var.auth.userId) throw new ActionError('cannot_modify_self', 409);
+    const { password } = credentials.pick({ password: true }).parse(await c.req.json());
+    const passwordHash = await hashPassword(password);
+    const updated = await db.transaction(async (tx) => {
+      await lockMemberChanges(tx, c);
+      const user = await tx.query.users.findFirst({ where: eq(users.id, id) });
+      if (!user) throw new ActionError('not found', 404);
+      if (user.breakGlass) throw new ActionError('break_glass_protected', 409);
+      if (!(await passwordLoginAllowed(user, tx))) throw new ActionError('password_login_disabled', 409);
+      const [changed] = await tx.update(users).set({
+        passwordHash, mustChangePassword: true, sessionEpoch: sql`${users.sessionEpoch} + 1`,
+      }).where(eq(users.id, id)).returning();
+      await revokeMemberCredentials(tx, id, 'password_reset');
+      return changed!;
+    });
+    remember(id, updated);
+    disconnectUserStreams(id);
+    audit(actorOf(c.var.auth), 'user.reset_password', { target: `user:${id}` });
+    return c.json({ ok: true });
+  })
+  .post('/users/:id/break-glass', async (c) => {
+    const id = z.coerce.number().int().positive().parse(c.req.param('id'));
+    const body = z.strictObject({ enabled: z.boolean(), currentPassword: z.string().min(1).max(200) }).parse(await c.req.json());
+    // 网页上的标记和解除都需要账户本人确认，服务器 CLI 可代为操作。
+    if (id !== c.var.auth.userId) throw new ActionError('break_glass_self_required', 403);
+    const actor = verifiedSessionUser(c)!;
+    const denied = await confirmCurrentPassword(c, actor, body.currentPassword);
+    if (denied) return denied;
+    const changed = await db.transaction(async (tx) => {
+      await lockMemberChanges(tx, c);
+      return setBreakGlass(tx, id, body.enabled);
+    });
+    if (body.enabled && changed.sessionEpoch !== actor.sessionEpoch) {
+      disconnectUserStreams(id, 'sessions');
+      await issueSession(c, changed);
+    }
+    audit(actorOf(c.var.auth), body.enabled ? 'admin.protect' : 'admin.unprotect', { target: `user:${id}` });
+    return c.json(publicMember(changed));
+  })
+  .delete('/users/:id', async (c) => {
+    const id = z.coerce.number().int().positive().parse(c.req.param('id'));
+    // 删除后 user:<id> 已无法反查，审计里另记用户名
+    let username = '';
+    const removed = await db.transaction(async (tx) => {
+      await lockMemberChanges(tx, c);
+      const u = await tx.query.users.findFirst({ where: eq(users.id, id) });
+      if (!u) throw new ActionError('not found', 404);
+      username = u.username;
+      if (u.breakGlass) throw new ActionError('break_glass_protected', 409);
+      await requireAnotherAdmin(tx, u, c.var.auth.userId);
+      return removeMemberInTransaction(tx, id);
+    });
+    await finishMemberRemoval(id, removed);
+    audit(actorOf(c.var.auth), 'user.delete', { target: `user:${id}`, detail: { username } });
+    return c.json({ ok: true });
+  });

@@ -27,8 +27,9 @@ import { listRules, ruleMatches } from './rules.js';
 import { allLabelIds, applyAiLabels, messageLabelIds, promptLabels } from './labels.js';
 import { aiSecurityFacts, ensureSecurity, guardInsight, resolveFor, SAFE_REPORT } from './security.js';
 import type { ResolvedSecurity, SecurityReport, SecurityVerdict } from '../lib/phishing.js';
+import { accountScopeSql, currentUserId, tenantScope } from './tenancy.js';
 
-const ALL = { accountIds: null };
+
 
 /** mailbox 是收到这封邮件的邮箱地址：接了多个邮箱时，靠它分辨是哪个邮箱收到的 */
 function messageNotice(m: Message, insight: MessageInsight | null, event: EventName, mailbox: string | undefined, security?: SecurityVerdict): Notice {
@@ -105,6 +106,7 @@ async function copiesOf(m: Message): Promise<number[]> {
     .from(messages)
     .where(
       and(
+        accountScopeSql(sql`${messages.accountId}`),
         eq(messages.messageId, m.messageId),
         not(eq(messages.id, m.id)),
         sql`lower(coalesce(${messages.fromAddress}, '')) = lower(${m.fromAddress ?? ''})`,
@@ -174,7 +176,7 @@ async function serialized<T>(key: string | null, fn: () => Promise<T>): Promise<
 export async function isOwnSender(address: string | null | undefined): Promise<boolean> {
   const lower = address?.trim().toLowerCase();
   if (!lower) return false;
-  const rows = await db.select({ email: accounts.email, aliases: accounts.aliases }).from(accounts);
+  const rows = await db.select({ email: accounts.email, aliases: accounts.aliases }).from(accounts).where(eq(accounts.userId, currentUserId()));
   return rows.some((acc) => ownAddresses(acc).includes(lower));
 }
 
@@ -188,7 +190,7 @@ async function runActions(
   security?: SecurityVerdict,
 ) {
   const done: string[] = [];
-  const auth: AuthContext = { kind: 'session', userId: 0, scopes: [], scope: ALL, actor: `rule:${rule.id}` };
+  const auth: AuthContext = { kind: 'session', userId: currentUserId(), scopes: [], scope: tenantScope(), actor: `rule:${rule.id}` };
   const ordered = [...rule.actions].sort(
     (a, b) => Number(['archive', 'trash', 'junk', 'move'].includes(a.type)) - Number(['archive', 'trash', 'junk', 'move'].includes(b.type)),
   );
@@ -196,10 +198,10 @@ async function runActions(
     try {
       switch (a.type) {
         case 'mark_read':
-          await setFlags(ALL, [m.id], { seen: true });
+          await setFlags(tenantScope(), [m.id], { seen: true });
           break;
         case 'star':
-          await setFlags(ALL, [m.id], { flagged: true });
+          await setFlags(tenantScope(), [m.id], { flagged: true });
           break;
         case 'notify':
           if (a.channelId && !notified.has(a.channelId)) {
@@ -224,10 +226,10 @@ async function runActions(
         case 'archive':
         case 'trash':
         case 'junk':
-          await moveMessages(ALL, [m.id], a.type);
+          await moveMessages(tenantScope(), [m.id], a.type);
           break;
         case 'move':
-          await moveMessages(ALL, [m.id], { folderId: a.folderId! });
+          await moveMessages(tenantScope(), [m.id], { folderId: a.folderId! });
           break;
       }
       done.push(a.type);
@@ -242,9 +244,9 @@ registerJob(
   'process_message',
   async (payload, ctx) => {
     const messageId = Number(payload.messageId);
-    const m = await db.query.messages.findFirst({ where: eq(messages.id, messageId) });
+    const m = await db.query.messages.findFirst({ where: and(eq(messages.id, messageId), accountScopeSql(sql`${messages.accountId}`)) });
     if (!m) return { skipped: '邮件已不存在' };
-    return serialized(m.messageId, () => processMessage(m, payload, ctx.lastAttempt));
+    return serialized(m.messageId ? `${currentUserId()}:${m.messageId}` : null, () => processMessage(m, payload, ctx.lastAttempt));
   },
   3,
 );
@@ -360,7 +362,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
     ? await db
         .select({ id: channels.id, events: channels.events })
         .from(channels)
-        .where(and(eq(channels.enabled, true), arrayOverlaps(channels.events, events)))
+        .where(and(eq(channels.userId, currentUserId()), eq(channels.enabled, true), arrayOverlaps(channels.events, events)))
     : [];
   for (const ch of subscribed) {
     if (notified.has(ch.id)) continue;
@@ -401,6 +403,7 @@ export async function backfillInsights(limit: number, accountIds?: number[]) {
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
     .where(
       and(
+        accountScopeSql(sql`${messages.accountId}`),
         isNull(messageInsights.messageId),
         IN_INBOX,
         not(isIgnoredSql(sql`${messages.fromAddress}`)),
@@ -423,16 +426,16 @@ export async function analysisStatus() {
       .innerJoin(folders, eq(folders.id, messages.folderId))
       .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
       // 忽略名单里的发件人不分析，也不算进待分析总数
-      .where(and(IN_INBOX, not(isIgnoredSql(sql`${messages.fromAddress}`))))
+      .where(and(accountScopeSql(sql`${messages.accountId}`), IN_INBOX, not(isIgnoredSql(sql`${messages.fromAddress}`))))
       .groupBy(messages.accountId),
     db
       .select({ n })
       .from(messageInsights)
-      .where(sql`${messageInsights.createdAt} > now() - interval '24 hours'`),
+      .where(sql`${messageInsights.createdAt} > now() - interval '24 hours' AND ${messageInsights.messageId} IN (SELECT id FROM messages WHERE ${accountScopeSql(sql`account_id`)})`),
     db
       .select({ n })
       .from(jobs)
-      .where(and(eq(jobs.type, 'process_message'), inArray(jobs.status, ['queued', 'running']))),
+      .where(and(sql`(${jobs.payload}->>'userId')::int = ${currentUserId()}`, eq(jobs.type, 'process_message'), inArray(jobs.status, ['queued', 'running']))),
   ]);
   return { accounts: byAccount, last24h: recent?.n ?? 0, queued: queue?.n ?? 0 };
 }

@@ -1,13 +1,14 @@
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { accounts, folders, messageInsights, messages, rules, type Message, type MessageInsight, type Rule } from '../db/schema.js';
+import { channels, labels, accounts, folders, messageInsights, messages, rules, type Message, type MessageInsight, type Rule } from '../db/schema.js';
 import { ActionError } from './actions.js';
 import { CATEGORIES } from './ai.js';
 import { allLabelIds, labelsForMessages } from './labels.js';
 import { guardInsight, risksFor } from './security.js';
 import type { Scope } from './mail.js';
 import { L } from '../i18n/index.js';
+import { currentUserId, tenantScope, accountScopeSql } from './tenancy.js';
 
 export const TEXT_FIELDS = ['from', 'to', 'subject', 'body', 'any'] as const;
 export const ENUM_FIELDS = ['category', 'priority'] as const;
@@ -159,8 +160,9 @@ export function usesAi(rule: Pick<Rule, 'conditions' | 'actions'>) {
 /** 限定了账户范围的 API Key 只能看到、管理只作用于这些账户的规则 */
 export function ruleVisible(scope: Scope, r: Pick<Rule, 'accountIds'>) {
   const allowed = scope.accountIds;
-  if (!allowed) return true;
-  return Boolean(r.accountIds?.length && r.accountIds.every((id) => allowed.includes(id)));
+  if (scope.system) return true;
+  if (r.accountIds === null) return Boolean(scope.allAccounts);
+  return Boolean(r.accountIds?.length && r.accountIds.every((id) => allowed?.includes(id)));
 }
 
 export function assertRuleScope(scope: Scope, accountIds: number[] | null | undefined) {
@@ -175,41 +177,44 @@ export function assertRuleScope(scope: Scope, accountIds: number[] | null | unde
 }
 
 export async function getVisibleRule(scope: Scope, id: number) {
-  const rule = await db.query.rules.findFirst({ where: eq(rules.id, id) });
+  const rule = await db.query.rules.findFirst({ where: and(eq(rules.id, id), eq(rules.userId, currentUserId())) });
   if (!rule || !ruleVisible(scope, rule)) throw new ActionError(L('规则不存在', 'Rule not found'), 404);
   return rule;
 }
 
 export async function listRules() {
-  return db.select().from(rules).orderBy(asc(rules.position), asc(rules.id));
+  return db.select().from(rules).where(eq(rules.userId, currentUserId())).orderBy(asc(rules.position), asc(rules.id));
 }
 
 export async function createRule(input: RuleInput) {
   const data = ruleInput.parse(input);
-  const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${rules.position}), 0)::int` }).from(rules);
+  await validateReferences(data);
+  const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${rules.position}), 0)::int` }).from(rules).where(eq(rules.userId, currentUserId()));
   const [row] = await db
     .insert(rules)
-    .values({ ...data, accountIds: data.accountIds?.length ? data.accountIds : null, position: max + 1 })
+    .values({ ...data, userId: currentUserId(), accountIds: data.accountIds?.length ? data.accountIds : null, position: max + 1 })
     .returning();
   return row!;
 }
 
 export async function updateRule(id: number, input: Partial<RuleInput> & { position?: number }) {
   const data = ruleInput.partial().extend({ position: z.number().int().optional() }).parse(input);
+  await validateReferences(data);
   const patch: Partial<typeof rules.$inferInsert> = { ...data };
   if ('accountIds' in data) patch.accountIds = data.accountIds?.length ? data.accountIds : null;
-  const [row] = await db.update(rules).set(patch).where(eq(rules.id, id)).returning();
+  const [row] = await db.update(rules).set(patch).where(and(eq(rules.id, id), eq(rules.userId, currentUserId()))).returning();
   return row ?? null;
 }
 
 export async function deleteRule(id: number) {
-  const res = await db.delete(rules).where(eq(rules.id, id));
+  const res = await db.delete(rules).where(and(eq(rules.id, id), eq(rules.userId, currentUserId())));
   return (res.rowCount ?? 0) > 0;
 }
 
 /** 试运行：用最近的收件箱邮件检验规则会命中哪些（不执行动作） */
 export async function testRule(input: RuleInput, limit = 200) {
   const rule = ruleInput.parse(input);
+  await validateReferences(rule);
   const rows = await db
     .select({ m: messages, insight: messageInsights, accountEmail: accounts.email })
     .from(messages)
@@ -218,6 +223,7 @@ export async function testRule(input: RuleInput, limit = 200) {
     .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
     .where(
       and(
+        accountScopeSql(sql`${messages.accountId}`),
         sql`(${folders.specialUse} = '\\Inbox' OR upper(${folders.path}) = 'INBOX')`,
         rule.accountIds?.length ? inArray(messages.accountId, rule.accountIds) : undefined,
       ),
@@ -264,4 +270,20 @@ export async function testRule(input: RuleInput, limit = 200) {
       category: r.insight?.category ?? null,
     })),
   };
+}
+
+/** 规则动作不能引用其他用户的渠道、文件夹或标签。 */
+async function validateReferences(input: Partial<RuleInput>) {
+  const scope = tenantScope();
+  if (input.accountIds !== undefined) assertRuleScope(scope, input.accountIds);
+  for (const action of input.actions ?? []) {
+    if (action.channelId && !await db.query.channels.findFirst({ where: and(eq(channels.id, action.channelId), eq(channels.userId, currentUserId())) }))
+      throw new ActionError('invalid_channel', 400);
+    if (action.folderId && !await db.query.folders.findFirst({ where: and(eq(folders.id, action.folderId), accountScopeSql(sql`${folders.accountId}`, scope)) }))
+      throw new ActionError('invalid_folder', 400);
+  }
+  for (const condition of input.conditions ?? []) {
+    if (condition.field === 'label' && !await db.query.labels.findFirst({ where: and(eq(labels.id, Number(condition.value)), eq(labels.userId, currentUserId())) }))
+      throw new ActionError('invalid_label', 400);
+  }
 }

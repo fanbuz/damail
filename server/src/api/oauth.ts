@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono';
-import { readSession, requireSession, type AppEnv } from '../auth/index.js';
+import { readSession, requireAdmin, requireSession, type AppEnv } from '../auth/index.js';
 import { audit } from '../lib/audit.js';
 import { OAUTH_PROVIDERS, completeOAuth, getOAuthConfig, oauthAuthorizeUrl, saveOAuthConfig, type OAuthProvider } from '../services/oauth.js';
 import { syncEngine } from '../sync/engine.js';
@@ -18,9 +18,12 @@ export const oauthAdminRoutes = new Hono<AppEnv>()
   .use(requireSession())
   .get('/oauth/:provider', async (c) => {
     const p = providerOf(c);
-    return p ? c.json(await getOAuthConfig(p)) : c.notFound();
+    if (!p) return c.notFound();
+    const config = await getOAuthConfig(p);
+    const { configured, clientId, redirectUri } = config;
+    return c.json(c.var.auth.role === 'admin' ? config : { configured, clientId, redirectUri });
   })
-  .put('/oauth/:provider', async (c) => {
+  .put('/oauth/:provider', requireAdmin(), async (c) => {
     const p = providerOf(c);
     return p ? c.json(await saveOAuthConfig(p, await c.req.json())) : c.notFound();
   });

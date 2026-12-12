@@ -13,7 +13,7 @@ import { audit } from '../lib/audit.js';
 import { bus } from '../lib/events.js';
 import { ActionError } from './actions.js';
 import { parseRaw, readRaw } from './ingest.js';
-import { inScope } from './mail.js';
+import { accountScopeSql } from './tenancy.js';
 import { emitDraftEvent } from './notify.js';
 import { dateTimeFormat, L } from '../i18n/index.js';
 
@@ -261,14 +261,15 @@ function publish(d: Pick<Draft, 'id' | 'accountId' | 'status'>) {
 }
 
 async function loadAccount(auth: AuthContext, accountId: number | undefined): Promise<Account> {
+  const allowed = accountScopeSql(sql`${accounts.id}`, auth.scope);
   let id = accountId;
   if (!id) {
-    const list = (await db.select({ id: accounts.id }).from(accounts)).filter((a) => inScope(auth.scope, a.id));
+    const list = await db.select({ id: accounts.id }).from(accounts).where(allowed).limit(2);
     if (list.length !== 1) throw new ActionError(L('请指定发件账户 accountId', 'Specify the sending account (accountId)'));
     id = list[0]!.id;
   }
-  const account = await db.query.accounts.findFirst({ where: eq(accounts.id, id) });
-  if (!account || !inScope(auth.scope, account.id)) throw new ActionError(L('发件账户不存在或无权使用', 'Sending account not found or not allowed'), 404);
+  const account = await db.query.accounts.findFirst({ where: and(eq(accounts.id, id), allowed) });
+  if (!account) throw new ActionError(L('发件账户不存在或无权使用', 'Sending account not found or not allowed'), 404);
   return account;
 }
 
@@ -277,8 +278,8 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
   let msg: Message | undefined;
   if (data.mode !== 'new') {
     if (!data.sourceMessageId) throw new ActionError(L('回复或转发需要提供 sourceMessageId', 'Replying or forwarding requires sourceMessageId'));
-    msg = await db.query.messages.findFirst({ where: eq(messages.id, data.sourceMessageId) });
-    if (!msg || !inScope(auth.scope, msg.accountId)) throw new ActionError(L('原邮件不存在或无权访问', 'Original message not found or not accessible'), 404);
+    msg = await db.query.messages.findFirst({ where: and(eq(messages.id, data.sourceMessageId), accountScopeSql(sql`${messages.accountId}`, auth.scope)) });
+    if (!msg) throw new ActionError(L('原邮件不存在或无权访问', 'Original message not found or not accessible'), 404);
   }
   const account = await loadAccount(auth, data.accountId ?? msg?.accountId);
 
@@ -354,8 +355,8 @@ export function ownsDraft(auth: AuthContext, d: Pick<Draft, 'createdByKeyId' | '
 }
 
 async function loadOwned(auth: AuthContext, id: number): Promise<Draft> {
-  const d = await db.query.drafts.findFirst({ where: eq(drafts.id, id) });
-  if (!d || !inScope(auth.scope, d.accountId)) throw new ActionError(L('草稿不存在或无权访问', 'Draft not found or not accessible'), 404);
+  const d = await getDraft(auth, id);
+  if (!d) throw new ActionError(L('草稿不存在或无权访问', 'Draft not found or not accessible'), 404);
   if (!ownsDraft(auth, d))
     throw new ActionError(
       auth.kind === 'oauth'
@@ -406,14 +407,12 @@ async function assertOAuthSendQuota(auth: AuthContext, tx: Tx) {
 }
 
 export async function getDraft(auth: AuthContext, id: number) {
-  const d = await db.query.drafts.findFirst({ where: eq(drafts.id, id) });
-  if (!d || !inScope(auth.scope, d.accountId)) return null;
-  return d;
+  return await db.query.drafts.findFirst({ where: and(eq(drafts.id, id), accountScopeSql(sql`${drafts.accountId}`, auth.scope)) }) ?? null;
 }
 
 export async function listDrafts(auth: AuthContext, opts: { status?: string[]; threadId?: string; limit?: number } = {}) {
   const conds: SQL[] = [];
-  if (auth.scope.accountIds) conds.push(auth.scope.accountIds.length ? inArray(drafts.accountId, auth.scope.accountIds) : sql`false`);
+  if (!auth.scope.system) conds.push(auth.scope.accountIds.length ? inArray(drafts.accountId, auth.scope.accountIds) : sql`false`);
   if (opts.status?.length) conds.push(inArray(drafts.status, opts.status));
   if (opts.threadId) conds.push(eq(drafts.threadId, opts.threadId));
   return db
@@ -552,9 +551,14 @@ export async function deleteDraft(auth: AuthContext, id: number) {
   if (d.status === 'queued' || d.status === 'sending')
     throw new ActionError(L('邮件正在发送队列中，请先撤销', 'The message is in the send queue; undo it first'), 409);
   await db.delete(drafts).where(eq(drafts.id, id));
-  await rm(path.join(config.uploadDir, String(id)), { recursive: true, force: true });
+  await removeDraftFiles(id);
   audit(actorOf(auth), 'draft.delete', { accountId: d.accountId, target: `draft:${id}` });
   publish({ ...d, status: 'deleted' });
+}
+
+/** 删除草稿或其所属用户后清理本地附件。 */
+export async function removeDraftFiles(id: number) {
+  await rm(path.join(config.uploadDir, String(id)), { recursive: true, force: true });
 }
 
 async function checkSendable(d: Draft) {

@@ -23,6 +23,7 @@ import { emitDraftEvent } from './notify.js';
 import { createFollowUpForSent } from './followups.js';
 import { L } from '../i18n/index.js';
 import { allowsPlaintext } from '../lib/transport-security.js';
+import { withAccountOwner, tenantScope } from './tenancy.js';
 
 const TICK_MS = 2000;
 const MAX_ATTEMPTS = 3;
@@ -252,7 +253,7 @@ async function deliver(d: Draft) {
   }
   if (d.sourceMessageId && (d.mode === 'reply' || d.mode === 'replyAll')) {
     try {
-      await setFlags({ accountIds: null }, [d.sourceMessageId], { answered: true });
+      await setFlags(tenantScope(), [d.sourceMessageId], { answered: true });
     } catch {
       // 原邮件可能已被移动，忽略
     }
@@ -282,9 +283,10 @@ async function finish(d: Draft, status: 'sent' | 'failed', error: string | null,
     .set({ status, error, sentMessageId, sentAt: status === 'sent' ? new Date() : null, updatedAt: new Date() })
     .where(eq(drafts.id, d.id))
     .returning();
+  if (!row) return;
   audit('system', `draft.${status}`, { accountId: d.accountId, target: `draft:${d.id}`, detail: error ? { error } : undefined });
-  publish(row!);
-  emitDraftEvent(`draft.${status}`, row!);
+  publish(row);
+  emitDraftEvent(`draft.${status}`, row);
 }
 
 let timer: NodeJS.Timeout | null = null;
@@ -294,15 +296,16 @@ async function tick() {
   if (running) return;
   running = true;
   try {
-    // 原子地认领到期的邮件，多实例部署时也不会重复发送
+    // 原子地认领到期的邮件，避免并发执行时重复发送同一封邮件。
     const due = await db
       .update(drafts)
       .set({ status: 'sending', attempts: sql`${drafts.attempts} + 1`, updatedAt: new Date() })
-      .where(sql`${drafts.id} IN (SELECT id FROM drafts WHERE status = 'queued' AND send_at <= now() ORDER BY send_at LIMIT 5 FOR UPDATE SKIP LOCKED)`)
+      .where(sql`${drafts.id} IN (SELECT id FROM drafts WHERE status = 'queued' AND account_id IN (SELECT a.id FROM accounts a JOIN users u ON u.id = a.user_id WHERE u.disabled_at IS NULL) AND send_at <= now() ORDER BY send_at LIMIT 5 FOR UPDATE SKIP LOCKED)`)
       .returning();
     for (const d of due) {
       publish(d);
-      await deliver(d).catch((err) => finish(d, 'failed', describeSmtpError(err)));
+      const handled = await withAccountOwner(d.accountId, async () => { await deliver(d).catch((err) => finish(d, 'failed', describeSmtpError(err))); return true; });
+      if (!handled) await db.update(drafts).set({ status: 'queued', attempts: sql`${drafts.attempts} - 1` }).where(and(eq(drafts.id, d.id), eq(drafts.status, 'sending')));
     }
   } catch (err) {
     console.warn('[send] 发件队列出错', err);

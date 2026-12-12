@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { and, eq } from 'drizzle-orm';
-import { after, before, beforeEach, describe, test } from 'node:test';
+import { after, before, beforeEach, describe, test } from './tenant-test.js';
 import { setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -128,7 +128,7 @@ before(async () => {
   const { encryptChannelConfig } = await import('../src/services/notify.js');
   const [ch] = await env.db
     .insert(env.schema.channels)
-    .values({
+    .values({ userId: env.users.alice.id,
       name: 'test',
       type: 'dingtalk',
       configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }),
@@ -254,7 +254,7 @@ describe('日报周报跨邮箱去重', () => {
 });
 
 describe('全部邮箱视图合并副本', () => {
-  const ALL = { accountIds: null };
+  const ALL = { system: true as const };
 
   test('同一封邮件在全部邮箱视图里合成一条，单个邮箱里各显示各的', async () => {
     const mail = await import('../src/services/mail.js');

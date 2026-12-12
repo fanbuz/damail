@@ -1,3 +1,5 @@
+import { eq } from 'drizzle-orm';
+import { currentUserId } from '../services/tenancy.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -523,7 +525,7 @@ export function createMcpServer(auth: AuthContext) {
   );
 
   // 报告汇总了所有邮箱，限定账户的 Key 看不到
-  if (!scope.accountIds) {
+  if (scope.allAccounts || scope.system) {
     server.registerTool(
       'get_report',
       {
@@ -900,12 +902,13 @@ function registerAutomationTools(server: McpServer, auth: AuthContext) {
         await db
           .select({ id: channels.id, name: channels.name, type: channels.type, enabled: channels.enabled })
           .from(channels)
+          .where(eq(channels.userId, currentUserId()))
           .orderBy(channels.id),
       ),
   );
 
   // 忽略名单对所有邮箱生效，限定账户的 Key 不能改
-  if (!auth.scope.accountIds) {
+  if (auth.scope.allAccounts || auth.scope.system) {
     server.registerTool(
       'list_ignored_senders',
       { title: L('忽略名单', 'Ignore list'), description: L('列出不做 AI 分析的发件人地址和域名（域名以 @ 开头，含子域名）。', 'List sender addresses and domains excluded from AI analysis (domains start with @ and include subdomains).'), annotations: readOnly },
@@ -1028,7 +1031,7 @@ export function toolCatalog() {
   catalog = withLocale(locale, async () => {
     const out = new Map<string, ToolInfo>();
     for (const scopes of SCOPE_STEPS) {
-      const server = createMcpServer({ kind: 'session', userId: 0, scopes, scope: { accountIds: null } });
+      const server = createMcpServer({ kind: 'session', userId: 0, scopes, scope: { system: true } });
       const client = new Client({ name: 'damail-catalog', version: '0.1.0' });
       const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
       await Promise.all([server.connect(serverSide), client.connect(clientSide)]);

@@ -16,6 +16,7 @@ import { CATEGORIES, prompt } from './catalog.js';
 import { isIgnoredSql } from './contacts.js';
 import { enqueue, registerJob } from './jobs.js';
 import type { Scope } from './mail.js';
+import { currentUserId, tenantScope, accountScopeSql } from './tenancy.js';
 
 export const LABEL_LIMIT = 50;
 export const LABEL_NAME_MAX = 20;
@@ -82,7 +83,7 @@ const duplicate = (n: string) => new ActionError(L(`已经有叫「${n}」的标
 const NOT_TRASH = sql`coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk')`;
 
 function scopeSql(scope: Scope, column: string) {
-  if (!scope.accountIds) return sql``;
+  if (scope.system) return sql``;
   return scope.accountIds.length ? sql`AND ${sql.raw(column)} = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`;
 }
 
@@ -91,7 +92,7 @@ function scopeSql(scope: Scope, column: string) {
 /** 标签列表，带邮件数和未读数（按访问范围统计）；name / description 是当前语言的 */
 export async function listLabels(scope: Scope) {
   const [list, counts] = await Promise.all([
-    db.select().from(labels).orderBy(asc(labels.id)),
+    db.select().from(labels).where(eq(labels.userId, currentUserId())).orderBy(asc(labels.id)),
     db.execute<{ label_id: number; total: number; unread: number }>(sql`
       SELECT ml.label_id, count(*)::int AS total, (count(*) FILTER (WHERE NOT m.seen))::int AS unread
       FROM message_labels ml
@@ -105,15 +106,15 @@ export async function listLabels(scope: Scope) {
   return list.map((l) => ({ ...l, ...labelText(l.i18n), total: byId.get(l.id)?.total ?? 0, unread: byId.get(l.id)?.unread ?? 0 }));
 }
 
-/** 分析邮件时交给 AI 的标签列表（当前语言，任务里是系统语言） */
+/** 分析邮件时交给 AI 的标签列表（当前语言，后台任务使用邮箱所有者的语言） */
 export async function promptLabels(): Promise<PromptLabel[]> {
-  const rows = await db.select({ id: labels.id, i18n: labels.i18n }).from(labels).orderBy(asc(labels.id));
+  const rows = await db.select({ id: labels.id, i18n: labels.i18n }).from(labels).where(eq(labels.userId, currentUserId())).orderBy(asc(labels.id));
   return rows.map((r) => ({ id: r.id, ...labelText(r.i18n) }));
 }
 
 /** 所有已有标签的名称（各种语言，小写），查重用 */
 async function takenNames(exceptId?: number) {
-  const rows = await db.select({ id: labels.id, i18n: labels.i18n }).from(labels);
+  const rows = await db.select({ id: labels.id, i18n: labels.i18n }).from(labels).where(eq(labels.userId, currentUserId()));
   const out = new Map<string, number>();
   for (const r of rows) if (r.id !== exceptId) for (const n of Object.values(labelNames(r.i18n))) out.set(n!.toLowerCase(), r.id);
   return out;
@@ -127,12 +128,12 @@ async function assertNamesFree(i18n: I18n<LabelText>, exceptId?: number) {
 
 export async function createLabel(input: z.input<typeof labelInput>, source: 'manual' | 'suggested' = 'manual'): Promise<Label> {
   const data = labelInput.parse(input);
-  if ((await db.$count(labels)) >= LABEL_LIMIT)
+  if ((await db.$count(labels, eq(labels.userId, currentUserId()))) >= LABEL_LIMIT)
     throw new ActionError(L(`标签最多 ${LABEL_LIMIT} 个，先删掉不用的`, `You can have at most ${LABEL_LIMIT} labels; delete some first`), 409);
   await assertNamesFree(data.i18n);
   const [row] = await db
     .insert(labels)
-    .values({ ...data, source })
+    .values({ ...data, source, userId: currentUserId() })
     .returning();
   return row!;
 }
@@ -144,7 +145,7 @@ export async function updateLabel(id: number, input: z.input<typeof labelPatch>)
   const [row] = await db
     .update(labels)
     .set({ ...data, updatedAt: new Date() })
-    .where(eq(labels.id, id))
+    .where(and(eq(labels.id, id), eq(labels.userId, currentUserId())))
     .returning();
   if (!row) throw notFound();
   return row;
@@ -152,7 +153,7 @@ export async function updateLabel(id: number, input: z.input<typeof labelPatch>)
 
 /** 删除标签；返回条件里引用了它的规则（这些规则之后不会再匹配，规则页会提示） */
 export async function deleteLabel(id: number) {
-  const res = await db.delete(labels).where(eq(labels.id, id));
+  const res = await db.delete(labels).where(and(eq(labels.id, id), eq(labels.userId, currentUserId())));
   if (!res.rowCount) throw notFound();
   return { rules: await rulesUsingLabel(id) };
 }
@@ -161,11 +162,11 @@ export async function rulesUsingLabel(id: number) {
   return db
     .select({ id: rules.id, name: rules.name })
     .from(rules)
-    .where(sql`${rules.conditions} @> ${JSON.stringify([{ field: 'label', value: String(id) }])}::jsonb`);
+    .where(sql`${rules.userId} = ${currentUserId()} AND ${rules.conditions} @> ${JSON.stringify([{ field: 'label', value: String(id) }])}::jsonb`);
 }
 
 export async function allLabelIds() {
-  return new Set((await db.select({ id: labels.id }).from(labels)).map((r) => r.id));
+  return new Set((await db.select({ id: labels.id }).from(labels).where(eq(labels.userId, currentUserId()))).map((r) => r.id));
 }
 
 // ---- 邮件上的标签 ----
@@ -219,12 +220,12 @@ export async function messageLabelIds(messageId: number) {
 /** 用户手动加、去掉标签。去掉的留一条 removed 记录，重新分析不会再打回来 */
 export async function setMessageLabels(scope: Scope, messageId: number, change: { add?: number[]; remove?: number[] }) {
   const msg = await db.query.messages.findFirst({ where: eq(messages.id, messageId), columns: { id: true, accountId: true } });
-  if (!msg || (scope.accountIds && !scope.accountIds.includes(msg.accountId))) throw new ActionError(L('邮件不存在', 'Message not found'), 404);
+  if (!msg || (!scope.system && !scope.accountIds.includes(msg.accountId))) throw new ActionError(L('邮件不存在', 'Message not found'), 404);
   const add = [...new Set(change.add ?? [])];
   const remove = [...new Set(change.remove ?? [])].filter((id) => !add.includes(id));
   const ids = [...add, ...remove];
   if (ids.length) {
-    const known = await db.select({ id: labels.id }).from(labels).where(inArray(labels.id, ids));
+    const known = await db.select({ id: labels.id }).from(labels).where(and(inArray(labels.id, ids), eq(labels.userId, currentUserId())));
     if (known.length !== ids.length) throw notFound();
   }
   const upsert = (labelId: number, removed: boolean) =>
@@ -243,13 +244,13 @@ export async function setThreadLabels(scope: Scope, threadIds: string[], change:
   const remove = [...new Set(change.remove ?? [])].filter((id) => !add.includes(id));
   const ids = [...add, ...remove];
   if (!ids.length || !threadIds.length) return { updated: 0 };
-  const known = await db.select({ id: labels.id }).from(labels).where(inArray(labels.id, ids));
+  const known = await db.select({ id: labels.id }).from(labels).where(and(inArray(labels.id, ids), eq(labels.userId, currentUserId())));
   if (known.length !== ids.length) throw notFound();
   const msgs = await db
     .select({ id: messages.id })
     .from(messages)
     .where(
-      and(inArray(messages.threadId, threadIds), scope.accountIds ? inArray(messages.accountId, scope.accountIds.length ? scope.accountIds : [-1]) : undefined),
+      and(inArray(messages.threadId, threadIds), !scope.system ? inArray(messages.accountId, scope.accountIds.length ? scope.accountIds : [-1]) : undefined),
     );
   if (!msgs.length) return { updated: 0 };
   const rows = msgs.flatMap((m) => [
@@ -290,13 +291,13 @@ export async function applyAiLabels(messageId: number, labelIds: number[]) {
 
 /** 手动新建的标签补打到最近 N 天的收件箱邮件：重新分析还没有这个标签记录的邮件（会调用 AI） */
 export async function backfillLabel(id: number, days: number) {
-  const label = await db.query.labels.findFirst({ where: eq(labels.id, id) });
+  const label = await db.query.labels.findFirst({ where: and(eq(labels.id, id), eq(labels.userId, currentUserId())) });
   if (!label) throw notFound();
   const rows = await db.execute<{ id: number }>(sql`
     SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
     WHERE (f.special_use = '\\Inbox' OR upper(f.path) = 'INBOX')
       AND m.date > now() - make_interval(days => ${Math.min(Math.max(days, 1), 365)})
-      AND NOT ${isIgnoredSql(sql`m.from_address`)}
+      AND ${accountScopeSql(sql`m.account_id`)} AND NOT ${isIgnoredSql(sql`m.from_address`)}
       AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = ${id})
     ORDER BY m.date DESC LIMIT 1000
   `);
@@ -347,7 +348,7 @@ function baseDomain(domain: string) {
  * 不用 AI 先分组：最近 90 天（不含已删除、垃圾邮件、忽略名单、AI 判为垃圾的），按发件人地址分组，
  * 同一公司域名下的多个地址合成一组；去掉太小的组和已经基本被现有标签覆盖的组
  */
-export async function buildSuggestGroups(scope: Scope = { accountIds: null }): Promise<SuggestGroup[]> {
+export async function buildSuggestGroups(scope: Scope = tenantScope()): Promise<SuggestGroup[]> {
   const rows = await db.execute<GroupRow & { labeled: boolean }>(sql`
     SELECT m.id, m.from_address, m.from_name, m.subject, i.summary, i.category, m.date,
            EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND NOT ml.removed) AS labeled
@@ -358,7 +359,7 @@ export async function buildSuggestGroups(scope: Scope = { accountIds: null }): P
       AND ${NOT_TRASH} AND coalesce(f.special_use, '') <> '\\Sent'
       AND m.from_address IS NOT NULL
       AND coalesce(i.category, '') <> 'spam'
-      AND NOT ${isIgnoredSql(sql`m.from_address`)}
+      AND ${accountScopeSql(sql`m.account_id`)} AND NOT ${isIgnoredSql(sql`m.from_address`)}
       ${scopeSql(scope, 'm.account_id')}
     ORDER BY m.date DESC
     LIMIT 5000
@@ -485,16 +486,16 @@ export function clip(text: string, max: number) {
 /** 推荐任务：分组 → 一次 AI 调用（同时生成所有语言）→ 把建议和覆盖的邮件存下来 */
 export async function runLabelSuggestions() {
   const runId = randomUUID();
-  await db.update(labelSuggestions).set({ status: 'expired' }).where(eq(labelSuggestions.status, 'pending'));
+  await db.update(labelSuggestions).set({ status: 'expired' }).where(and(eq(labelSuggestions.status, 'pending'), eq(labelSuggestions.userId, currentUserId())));
   const groups = await buildSuggestGroups();
   if (groups.length < MIN_GROUP) return { runId, suggestions: 0, groups: groups.length, tooFew: true };
 
   const [existing, dismissed] = await Promise.all([
-    db.select({ i18n: labels.i18n }).from(labels).orderBy(asc(labels.id)),
+    db.select({ i18n: labels.i18n }).from(labels).where(eq(labels.userId, currentUserId())).orderBy(asc(labels.id)),
     db
       .select({ i18n: labelSuggestions.i18n })
       .from(labelSuggestions)
-      .where(eq(labelSuggestions.status, 'dismissed'))
+      .where(and(eq(labelSuggestions.userId, currentUserId()), eq(labelSuggestions.status, 'dismissed')))
       .orderBy(desc(labelSuggestions.id))
       .limit(50)
       .then((r) => [...new Set(r.flatMap((x) => Object.values(labelNames(x.i18n)) as string[]))]),
@@ -524,7 +525,7 @@ export async function runLabelSuggestions() {
     const ids = [...new Set(s.groups.flatMap((k) => byKey.get(k.trim())?.messageIds ?? []))];
     if (!names.length || !Object.values(i18n).some((v) => v!.description) || !ids.length || names.some((n) => taken.has(n))) continue;
     for (const n of names) taken.set(n, 0);
-    values.push({ runId, i18n, color: LABEL_COLORS[(existing.length + values.length) % LABEL_COLORS.length]!, messageIds: ids });
+    values.push({ userId: currentUserId(), runId, i18n, color: LABEL_COLORS[(existing.length + values.length) % LABEL_COLORS.length]!, messageIds: ids });
   }
   if (values.length) await db.insert(labelSuggestions).values(values);
   return { runId, suggestions: values.length, groups: groups.length };
@@ -535,7 +536,7 @@ registerJob('suggest_labels', (payload) => (isLocale(payload.locale) ? withLocal
 
 /** 最近一次推荐任务的状态 */
 async function latestRun() {
-  const [job] = await db.select().from(jobs).where(eq(jobs.type, 'suggest_labels')).orderBy(desc(jobs.createdAt)).limit(1);
+  const [job] = await db.select().from(jobs).where(and(eq(jobs.type, 'suggest_labels'), sql`(${jobs.payload}->>'userId')::int = ${currentUserId()}`)).orderBy(desc(jobs.createdAt)).limit(1);
   if (!job) return null;
   return {
     status: job.status as 'queued' | 'running' | 'done' | 'failed',
@@ -560,7 +561,7 @@ export async function startLabelSuggestions() {
 export async function listSuggestions(scope: Scope) {
   const [run, pending] = await Promise.all([
     latestRun(),
-    db.select().from(labelSuggestions).where(eq(labelSuggestions.status, 'pending')).orderBy(asc(labelSuggestions.id)),
+    db.select().from(labelSuggestions).where(and(eq(labelSuggestions.status, 'pending'), eq(labelSuggestions.userId, currentUserId()))).orderBy(asc(labelSuggestions.id)),
   ]);
   const ids = [...new Set(pending.flatMap((s) => s.messageIds))];
   const rows = ids.length
@@ -594,7 +595,7 @@ export async function listSuggestions(scope: Scope) {
 }
 
 async function pendingSuggestion(id: number) {
-  const s = await db.query.labelSuggestions.findFirst({ where: eq(labelSuggestions.id, id) });
+  const s = await db.query.labelSuggestions.findFirst({ where: and(eq(labelSuggestions.id, id), eq(labelSuggestions.userId, currentUserId())) });
   if (!s || s.status !== 'pending') throw new ActionError(L('这条推荐已经处理过或已过期', 'This recommendation was already handled or has expired'), 404);
   return s;
 }
@@ -613,7 +614,7 @@ export async function acceptSuggestion(id: number, input: z.input<typeof acceptI
   const s = await pendingSuggestion(id);
   let label: Label;
   if (opts.mergeInto) {
-    const found = await db.query.labels.findFirst({ where: eq(labels.id, opts.mergeInto) });
+    const found = await db.query.labels.findFirst({ where: and(eq(labels.id, opts.mergeInto), eq(labels.userId, currentUserId())) });
     if (!found) throw notFound();
     label = found;
   } else {
@@ -624,15 +625,15 @@ export async function acceptSuggestion(id: number, input: z.input<typeof acceptI
   // 邮件可能已经被删掉了，只给还在的打；用户手动去掉过的保持去掉
   const res = await db.execute(sql`
     INSERT INTO message_labels (message_id, label_id, source)
-    SELECT m.id, ${label.id}, 'suggestion' FROM messages m WHERE m.id = ANY(${sql.param(s.messageIds)}::bigint[])
+    SELECT m.id, ${label.id}, 'suggestion' FROM messages m WHERE ${accountScopeSql(sql`m.account_id`)} AND m.id = ANY(${sql.param(s.messageIds)}::bigint[])
     ON CONFLICT DO NOTHING
   `);
-  await db.update(labelSuggestions).set({ status: 'accepted', labelId: label.id }).where(eq(labelSuggestions.id, id));
+  await db.update(labelSuggestions).set({ status: 'accepted', labelId: label.id }).where(and(eq(labelSuggestions.id, id), eq(labelSuggestions.userId, currentUserId())));
   return { label: { ...label, ...labelText(label.i18n) }, labeled: res.rowCount ?? 0 };
 }
 
 export async function dismissSuggestion(id: number) {
   await pendingSuggestion(id);
-  await db.update(labelSuggestions).set({ status: 'dismissed' }).where(eq(labelSuggestions.id, id));
+  await db.update(labelSuggestions).set({ status: 'dismissed' }).where(and(eq(labelSuggestions.id, id), eq(labelSuggestions.userId, currentUserId())));
   return { ok: true };
 }

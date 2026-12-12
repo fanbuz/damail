@@ -7,7 +7,7 @@
  * - 重新授权后清掉 tokenCache，不会继续返回旧令牌
  */
 import assert from 'node:assert/strict';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test } from './tenant-test.js';
 import { eq } from 'drizzle-orm';
 import { setup, type Env } from './helpers.js';
 
@@ -53,7 +53,7 @@ async function createOAuthAccount(opts: { provider: 'outlook' | 'gmail'; email: 
   );
   const [row] = await env.db
     .insert(env.schema.accounts)
-    .values({
+    .values({ userId: env.users.alice.id,
       name: opts.email,
       email: opts.email,
       provider: opts.provider,

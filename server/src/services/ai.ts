@@ -13,6 +13,7 @@ import { RetryableError } from './jobs.js';
 import { parseRetryAfter, RateLimitError } from './ai-limit.js';
 import { getSystemLocale, L, t } from '../i18n/index.js';
 import { CATEGORIES, categoryLines, categoryName, prompt } from './catalog.js';
+import { getUserSetting, saveUserSetting, maybeUserId } from './tenancy.js';
 
 export { CATEGORIES } from './catalog.js';
 
@@ -160,7 +161,7 @@ type LegacyFields = { provider?: AiProvider; baseUrl?: string | null; apiKeyEnc?
 
 let cached: AiSettings | null = null;
 
-export async function getAiSettings(): Promise<AiSettings> {
+async function getInstanceAiSettings(): Promise<AiSettings> {
   if (cached) return cached;
   const row = await db.query.settings.findFirst({ where: eq(settings.key, 'ai') });
   const { channels, provider, baseUrl, apiKeyEnc, models, modelsSyncedAt, ...v } = (row?.value ?? {}) as Partial<Omit<AiSettings, 'channels'>> &
@@ -197,6 +198,13 @@ export async function getAiSettings(): Promise<AiSettings> {
   return cached;
 }
 
+/** 个人分析偏好独立存储，实例缓存不包含其他用户的偏好。 */
+export async function getAiSettings(): Promise<AiSettings> {
+  const instance = await getInstanceAiSettings();
+  const personal = maybeUserId() ? await getUserSetting('ai') : undefined;
+  return { ...instance, analysisEnabled: DEFAULT_SETTINGS.analysisEnabled, accountIds: null, ...personal, translateLanguage: String(personal?.translateLanguage || t().ai.defaultTranslateLanguage) };
+}
+
 /** 渠道的 apiKey 传 undefined 表示保持不变（按 id 对应已保存的渠道），传空字符串表示清除；headers 传 undefined 表示保持不变 */
 export async function saveAiSettings(
   next: Omit<AiSettings, 'channels'> & {
@@ -214,7 +222,9 @@ export async function saveAiSettings(
       ...(Object.keys(mergedHeaders).length ? { headersEnc: encryptSecret(JSON.stringify(mergedHeaders)) } : {}),
     };
   });
-  const value = { ...next, channels };
+  const { analysisEnabled, accountIds, translateLanguage, ...instance } = next;
+  const value = { ...instance, channels };
+  if (maybeUserId()) await saveUserSetting('ai', { ...(await getUserSetting('ai')), analysisEnabled, accountIds, translateLanguage });
   await db
     .insert(settings)
     .values({ key: 'ai', value })
@@ -225,8 +235,8 @@ export async function saveAiSettings(
 
 /** 只改自动分析的开关和范围，渠道、模型和 Key 保持不变 */
 export async function saveAnalysisSettings(next: Pick<AiSettings, 'analysisEnabled' | 'accountIds'>) {
-  const cur = await getAiSettings();
-  return saveAiSettings({ ...cur, ...next, channels: cur.channels.map(({ apiKey: _k, headers: _h, ...ch }) => ch) });
+  await saveUserSetting('ai', { ...(await getUserSetting('ai')), ...next });
+  return getAiSettings();
 }
 
 function resolve(s: AiSettings, channelId: string | null, model: string, effort: Effort): AiConfig {
