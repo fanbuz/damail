@@ -1,3 +1,6 @@
+import { and, eq } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import { accounts } from '../db/schema.js';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
@@ -416,6 +419,10 @@ export const v1Routes = new Hono<AppEnv>()
   .get('/events', (c) => {
     const { scope, userId } = c.var.auth;
     const granted = scope.allAccounts ? null : scope.accountIds ?? [];
+    // 将浏览器连接绑定到页面载入时的用户，防止重连时 Cookie 已切换。
+    const expected = c.req.query('userId');
+    if (expected !== undefined && expected !== String(userId)) return c.body(null, 409);
+    const previews = c.var.auth.kind === 'session' && c.req.query('inbox') === '1';
     return streamSSE(c, async (stream) => {
       const queue: HubEvent[] = [];
       let closed = false;
@@ -425,7 +432,7 @@ export const v1Routes = new Hono<AppEnv>()
           if (closed || (granted && !granted.includes(ev.accountId))) return;
           const fresh = await resolveScope(userId, granted);
           if (closed || !inScope(fresh, ev.accountId)) return;
-          queue.push(ev);
+          queue.push(!previews && ev.type === 'messages.new' ? { ...ev, inbox: undefined } : ev);
           wake?.();
         })().catch(close);
       });
@@ -453,8 +460,19 @@ export const v1Routes = new Hono<AppEnv>()
             await stream.writeSSE({ event: 'ping', data: '{}' });
             continue;
           }
-          for (const ev of visible) {
+          for (const [index, ev] of visible.entries()) {
             if (closed || stream.aborted) break;
+            // 同批的前一条写入可能阻塞，后续事件发送前再次检查凭证和授权。
+            const current = index === 0 ? fresh : await revalidateEventScope(c);
+            if (!current || closed || stream.aborted) return;
+            if (!inScope(current, ev.accountId)) continue;
+            if (ev.type === 'messages.new' || ev.type === 'messages.updated') {
+              // 过户事务可能已经提交，但跨进程的缓存失效通知还没有到达。
+              const owned = await db.query.accounts.findFirst({
+                where: and(eq(accounts.id, ev.accountId), eq(accounts.userId, userId)), columns: { id: true },
+              });
+              if (!owned || closed || stream.aborted) return;
+            }
             await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
           }
         }

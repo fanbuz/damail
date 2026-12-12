@@ -1,3 +1,4 @@
+import { publishIdentity } from './lib/liveSession';
 import { SsoSettingsPage, ScimSettingsPage } from './pages/settings/SsoPages';
 import { SsoIdentitiesPage } from './components/SsoIdentities';
 import { useQuery } from '@tanstack/react-query';
@@ -45,6 +46,10 @@ import { RulesPage } from './pages/ai/RulesPage';
 
 export function App() {
   const status = useQuery({ queryKey: ['auth'], queryFn: getAuthStatus });
+  const userId = status.data?.user?.id;
+  useEffect(() => {
+    if (userId !== undefined) publishIdentity(userId);
+  }, [userId]);
   // 登录后以账号保存的语言为准（换了设备或在别处改过）
   const saved = status.data?.user?.locale;
   useEffect(() => {
@@ -90,7 +95,7 @@ export function App() {
         <Route path="/contacts" element={<ContactsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/reports/:id" element={<ReportsPage />} />
-        <Route path="/settings/appearance" element={<AppearancePage />} />
+        <Route path="/settings/appearance" element={<AppearancePage userId={user.id} />} />
         <Route path="/settings/language" element={<LanguagePage />} />
         <Route path="/settings/members" element={isAdmin ? <MembersPage currentUserId={user.id} /> : <Navigate to="/settings/accounts" replace />} />
         <Route path="/settings/sso" element={adminPage(t.sso.title, <SsoSettingsPage />)} />
