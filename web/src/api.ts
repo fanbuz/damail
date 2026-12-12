@@ -558,7 +558,7 @@ export type AiSettings = {
 export type AiAnalysisSettings = {
   enabled: boolean;
   accountIds: number[] | null;
-  ai: { enabled: boolean; hasApiKey: boolean; model: string; channelName: string | null };
+  ai: { enabled: boolean; hasApiKey: boolean; model: string; channelName: string | null; provider: string | null; hostname: string | null };
   accounts: Array<{ accountId: number; inbox: number; analyzed: number }>;
   last24h: number;
   queued: number;

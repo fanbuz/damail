@@ -342,6 +342,18 @@ describe('Worker 停止重试与重新授权恢复', () => {
     );
   });
 
+  test('交换授权码期间过户，拒绝写入新凭据', async () => {
+    const acc = await createOAuthAccount({ provider: 'outlook', email: 'transfer@example.test' });
+    const url = new URL(await oauthMod.oauthAuthorizeUrl('microsoft', env.users.alice.id, acc.id));
+    await withMockFetch(async () => {
+      await env.db.update(env.schema.accounts).set({ userId: env.users.bob.id }).where(eq(env.schema.accounts.id, acc.id));
+      return jsonResponse({ access_token: 'new', refresh_token: 'new', expires_in: 3600, id_token: fakeIdToken(acc.email) });
+    }, async () => {
+      await assert.rejects(oauthMod.completeOAuth('microsoft', env.users.alice.id, url.searchParams.get('state')!, 'code'), { status: 404 });
+    });
+    assert.equal((await env.db.query.accounts.findFirst({ where: eq(env.schema.accounts.id, acc.id) }))?.secretEnc, acc.secretEnc);
+  });
+
   test('重新授权后清掉 tokenCache，accountCredentials 立即返回新令牌', async () => {
     const acc = await createOAuthAccount({
       provider: 'outlook',

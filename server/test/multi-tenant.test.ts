@@ -193,6 +193,17 @@ test('规则、标签、渠道、报告、助手、联系人和审计均属于�
   await denied(labels);
 });
 
+test('越界标签、混合会话和规则排序整体拒绝，不执行部分操作', async () => {
+  await denied(await bob.request(`/api/admin/labels/${aLabel}/rules`));
+  const { db, schema: s, messages: { home, work } } = env;
+  await denied(await bob.request('/api/v1/threads/batch', write('POST', { threadIds: [home.threadId, work.threadId], action: 'star' })));
+  assert.equal((await db.query.messages.findFirst({ where: eq(s.messages.id, home.id) }))?.flagged, false);
+  const [mine] = await db.insert(s.rules).values({ userId: env.users.bob.id, name: 'mine', position: 42 }).returning();
+  await denied(await bob.request('/api/v1/rules/reorder', write('POST', { ids: [mine!.id, aRule] })));
+  assert.equal((await db.query.rules.findFirst({ where: eq(s.rules.id, mine!.id) }))?.position, 42);
+  await db.delete(s.rules).where(eq(s.rules.id, mine!.id));
+});
+
 test('API Key 与 OAuth 授权只能选择自己邮箱；MCP 的工具结果不泄露其他用户', async () => {
   await obtainTokens(env, { user: 'alice' });
   const [grant] = await readJson(await alice.request('/api/admin/mcp-authorizations'));

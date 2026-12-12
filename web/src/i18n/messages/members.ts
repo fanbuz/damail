@@ -1,4 +1,5 @@
 const zh = {
+  sending: '邮箱正在发送邮件，请在发送结束后重试过户。',
   title: '成员',
   breakGlass: '应急管理员',
   breakGlassDescription: '独立于 SSO 的受保护管理员，仅用于应急访问。',
@@ -56,6 +57,7 @@ const zh = {
 };
 
 const en: typeof zh = {
+  sending: 'Mail is being sent. Retry the transfer after delivery finishes.',
   title: 'Members',
   breakGlass: 'Break-glass admin',
   breakGlassDescription: 'A protected administrator independent of SSO, reserved for emergency access.',

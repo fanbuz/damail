@@ -153,12 +153,14 @@ export async function updateLabel(id: number, input: z.input<typeof labelPatch>)
 
 /** 删除标签；返回条件里引用了它的规则（这些规则之后不会再匹配，规则页会提示） */
 export async function deleteLabel(id: number) {
+  const referenced = await rulesUsingLabel(id);
   const res = await db.delete(labels).where(and(eq(labels.id, id), eq(labels.userId, currentUserId())));
   if (!res.rowCount) throw notFound();
-  return { rules: await rulesUsingLabel(id) };
+  return { rules: referenced };
 }
 
 export async function rulesUsingLabel(id: number) {
+  if (!await db.$count(labels, and(eq(labels.id, id), eq(labels.userId, currentUserId())))) throw notFound();
   return db
     .select({ id: rules.id, name: rules.name })
     .from(rules)

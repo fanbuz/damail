@@ -365,6 +365,7 @@ export async function threadMessageIds(scope: Scope, threadIds: string[], action
     list.push(r);
     byThread.set(r.threadId, list);
   }
+  if (threadIds.some((id) => !byThread.has(id))) throw new ActionError('not found', 404);
   const latest = (list: typeof rows) =>
     list.reduce((a, b) => (b.date.getTime() > a.date.getTime() || (b.date.getTime() === a.date.getTime() && b.id > a.id) ? b : a));
 

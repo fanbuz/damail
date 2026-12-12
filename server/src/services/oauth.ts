@@ -175,7 +175,7 @@ export async function oauthAuthorizeUrl(p: OAuthProvider, userId: number, accoun
   // 重新授权时直接定位到原来的账号
   if (accountId) {
     const account = await db.query.accounts.findFirst({ where: and(eq(accounts.id, accountId), eq(accounts.userId, userId)) });
-    if (!account) throw new Error('not found');
+    if (!account) throw new ActionError('not found', 404);
     if (account) params.set('login_hint', account.email);
   }
   return `${spec.authorizeUrl(c)}?${params}`;
@@ -280,7 +280,7 @@ async function exchangeCode(p: OAuthProvider, pend: PendingAuth, code: string): 
   const spec = SPECS[p];
   // 重新授权已有邮箱时沿用它的代理，新邮箱用 OAuth 应用设置的代理
   const reauth = pend.accountId ? await db.query.accounts.findFirst({ where: and(eq(accounts.id, pend.accountId), eq(accounts.userId, userId)) }) : undefined;
-  if (pend.accountId && !reauth) throw new Error('not found');
+  if (pend.accountId && !reauth) throw new ActionError('not found', 404);
   const c = await loadConfig(p);
   const proxyId = reauth ? reauth.proxyId : (c?.proxyId ?? null);
   const t = await tokenRequest(p, { grant_type: 'authorization_code', code, redirect_uri: oauthRedirectUri(p), code_verifier: pend.verifier }, proxyId);
@@ -311,13 +311,14 @@ async function exchangeCode(p: OAuthProvider, pend: PendingAuth, code: string): 
     const [row] = await db
       .update(accounts)
       .set({ ...servers, authType: 'oauth2', protocol: spec.account.protocol, secretEnc, username: who.email, status: 'connecting', lastError: null })
-      .where(eq(accounts.id, existing.id))
+      .where(and(eq(accounts.id, existing.id), eq(accounts.userId, userId)))
       .returning();
+    if (!row) throw new ActionError('not found', 404);
     tokenVersion.set(existing.id, (tokenVersion.get(existing.id) ?? 0) + 1);
     tokenCache.delete(existing.id);
     refreshing.delete(existing.id);
     invalidateAccounts(userId);
-    return row!;
+    return row;
   }
   const [row] = await db
     .insert(accounts)

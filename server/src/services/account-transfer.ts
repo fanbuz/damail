@@ -9,6 +9,7 @@ import { ActionError } from './actions.js';
 import { labelNames } from './labels.js';
 import { publishTransfer } from './member-events.js';
 import type { Tx } from './member-lock.js';
+import { pruneAnalysisScope } from './analysis-scope.js';
 import { recordSecurityEvent } from './security-events.js';
 import { emitAccountTransfer } from './notify.js';
 import { invalidateAccounts, withAccountOwner } from './tenancy.js';
@@ -65,7 +66,12 @@ export async function transferAccounts(tx: Tx, owned: Mailbox[], from: number, t
 
   const ids = owned.map((a) => a.id);
   const mailboxIds = sql`${sql.param(ids)}::int[]`;
+  // 正在对外发送时不能切换所有者。已排期但尚未开始的邮件随邮箱移交。
+  if ((await tx.execute(sql`SELECT 1 FROM drafts WHERE account_id = ANY(${mailboxIds}) AND status = 'sending' LIMIT 1`)).rowCount) {
+    throw new ActionError('account_sending', 409);
+  }
   await tx.update(accounts).set({ userId: to }).where(and(eq(accounts.userId, from), inArray(accounts.id, ids)));
+  await pruneAnalysisScope(tx, from);
   await transferLabels(tx, ids, from, to);
 
   // 只改动显式包含这些邮箱的范围。空数组绝不能回退到全部邮箱。

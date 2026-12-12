@@ -26,6 +26,7 @@ function actionError(error: unknown, kind: Action['kind']) {
     if (error.code === 'member_has_accounts' || error.code === 'account_not_found') return t.members.accountsChanged;
     if (error.code === 'source_member_active') return t.members.disableBeforeTransfer;
     if (error.code === 'target_user_not_found' || error.code === 'target_user_disabled') return t.members.targetUnavailable;
+    if (error.code === 'account_sending') return t.members.sending;
     if (error.code === 'same_owner') return t.members.sameOwner;
     if (error.code === 'last_admin') return t.members.lastAdmin;
     if (error.code === 'cannot_modify_self') return t.members.cannotModifySelf;

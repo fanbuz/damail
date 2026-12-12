@@ -1,10 +1,10 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import OpenAI from 'openai';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { accounts, settings, type Extracted, type Message } from '../db/schema.js';
+import { accounts, settings, userSettings, type Extracted, type Message } from '../db/schema.js';
 import type { AiPhishing } from '../lib/phishing.js';
 import { decryptSecret, encryptSecret, stableUuid } from '../lib/crypto.js';
 import { truncateCodePoints } from '../lib/strip-nul.js';
@@ -13,7 +13,9 @@ import { RetryableError } from './jobs.js';
 import { parseRetryAfter, RateLimitError } from './ai-limit.js';
 import { getSystemLocale, L, t } from '../i18n/index.js';
 import { CATEGORIES, categoryLines, categoryName, prompt } from './catalog.js';
-import { getUserSetting, saveUserSetting, maybeUserId } from './tenancy.js';
+import { filterAnalysisScope } from './analysis-scope.js';
+import { lockGrantedAccounts } from './mailbox-access.js';
+import { getUserSetting, currentUserId, maybeUserId } from './tenancy.js';
 
 export { CATEGORIES } from './catalog.js';
 
@@ -201,7 +203,8 @@ async function getInstanceAiSettings(): Promise<AiSettings> {
 /** 个人分析偏好独立存储，实例缓存不包含其他用户的偏好。 */
 export async function getAiSettings(): Promise<AiSettings> {
   const instance = await getInstanceAiSettings();
-  const personal = maybeUserId() ? await getUserSetting('ai') : undefined;
+  const userId = maybeUserId();
+  const personal = userId ? await filterAnalysisScope(db, userId, await getUserSetting('ai') ?? {}) : undefined;
   return { ...instance, analysisEnabled: DEFAULT_SETTINGS.analysisEnabled, accountIds: null, ...personal, translateLanguage: String(personal?.translateLanguage || t().ai.defaultTranslateLanguage) };
 }
 
@@ -224,7 +227,7 @@ export async function saveAiSettings(
   });
   const { analysisEnabled, accountIds, translateLanguage, ...instance } = next;
   const value = { ...instance, channels };
-  if (maybeUserId()) await saveUserSetting('ai', { ...(await getUserSetting('ai')), analysisEnabled, accountIds, translateLanguage });
+  if (maybeUserId()) await savePersonalAnalysis({ analysisEnabled, accountIds, translateLanguage });
   await db
     .insert(settings)
     .values({ key: 'ai', value })
@@ -233,9 +236,21 @@ export async function saveAiSettings(
   return getAiSettings();
 }
 
+async function savePersonalAnalysis(next: Pick<AiSettings, 'analysisEnabled' | 'accountIds'> & { translateLanguage?: string }) {
+  const userId = currentUserId();
+  await db.transaction(async (tx) => {
+    const ids = next.accountIds;
+    const accountIds = ids ? await lockGrantedAccounts(tx, { userId, accountIds: ids }, ids) : null;
+    const value = { ...next, accountIds, analysisEnabled: next.analysisEnabled && accountIds?.length !== 0 };
+    await tx.insert(userSettings).values({ userId, key: 'ai', value }).onConflictDoUpdate({
+      target: [userSettings.userId, userSettings.key], set: { value: sql`${userSettings.value} || excluded.value`, updatedAt: new Date() },
+    });
+  });
+}
+
 /** 只改自动分析的开关和范围，渠道、模型和 Key 保持不变 */
 export async function saveAnalysisSettings(next: Pick<AiSettings, 'analysisEnabled' | 'accountIds'>) {
-  await saveUserSetting('ai', { ...(await getUserSetting('ai')), ...next });
+  await savePersonalAnalysis(next);
   return getAiSettings();
 }
 

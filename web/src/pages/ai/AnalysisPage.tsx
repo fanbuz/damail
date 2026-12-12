@@ -51,7 +51,7 @@ export function AnalysisPage({ isAdmin }: { isAdmin: boolean }) {
   useEffect(() => {
     if (!loaded) return;
     const d = qc.getQueryData<AiAnalysisSettings>(['ai-analysis'])!;
-    form.setFieldsValue({ enabled: d.enabled, accountIds: d.accountIds?.length ? d.accountIds : null });
+    form.setFieldsValue({ enabled: d.enabled, accountIds: d.accountIds });
   }, [loaded, form, qc]);
 
   if (data.isPending) return <Spin style={{ margin: 48 }} />;
@@ -111,6 +111,8 @@ export function AnalysisPage({ isAdmin }: { isAdmin: boolean }) {
             </Button>
           </Flex>
 
+          {d.ai.channelName && <Alert type="info" showIcon title={t.analysis.destination}
+            description={[d.ai.channelName, d.ai.provider, d.ai.hostname].filter(Boolean).join(' · ')} />}
           {!aiReady && (
             <Alert
               type="warning"

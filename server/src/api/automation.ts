@@ -306,19 +306,21 @@ export const automationAdminRoutes = new Hono<AppEnv>()
   })
   .get('/ai/analysis', async (c) => {
     const s = await getAiSettings();
-    const def = s.channels.find((ch) => ch.id === s.channelId);
+    const def = s.channels.find((ch) => ch.id === s.channelId) ?? s.channels[0];
+    const endpoint = def?.baseUrl || (def?.provider === 'anthropic' ? 'https://api.anthropic.com' : '');
+    const hostname = URL.canParse(endpoint) ? new URL(endpoint).hostname : null;
     return c.json({
       enabled: s.analysisEnabled,
       accountIds: s.accountIds,
       // 分析用的是默认模型，页面上显示并提示去哪里改
-      ai: { enabled: s.enabled, hasApiKey: Boolean(def?.apiKey), model: s.model, channelName: def?.name ?? null },
+      ai: { enabled: s.enabled, hasApiKey: Boolean(def?.apiKey), model: s.model, channelName: def?.name ?? null, provider: def?.provider ?? null, hostname },
       ...(await analysisStatus()),
     });
   })
   .put('/ai/analysis', async (c) => {
     const body = analysisInput.parse(await c.req.json());
     if (body.accountIds?.some((id) => !c.var.auth.scope.accountIds?.includes(id))) return c.json({ error: 'invalid_account_ids' }, 400);
-    const saved = await saveAnalysisSettings({ analysisEnabled: body.enabled, accountIds: body.accountIds?.length ? body.accountIds : null });
+    const saved = await saveAnalysisSettings({ analysisEnabled: body.enabled, accountIds: body.accountIds ?? null });
     audit(actorOf(c.var.auth), 'settings.ai_analysis', { detail: { enabled: saved.analysisEnabled, accountIds: saved.accountIds } });
     return c.json({ enabled: saved.analysisEnabled, accountIds: saved.accountIds });
   })
@@ -501,13 +503,12 @@ export const rulesRoutes = new Hono<AppEnv>()
   .post('/reorder', async (c) => {
     const { ids } = z.object({ ids: z.array(z.number().int()) }).parse(await c.req.json());
     const visible = new Set((await listRules()).filter((r) => ruleVisible(c.var.auth.scope, r)).map((r) => r.id));
+    if (ids.some((id) => !visible.has(id))) throw new ActionError('not found', 404);
     await db.transaction(async (tx) => {
-      for (const [i, id] of ids.entries())
-        if (visible.has(id))
-          await tx
-            .update(rules)
-            .set({ position: i + 1 })
-            .where(eq(rules.id, id));
+      for (const [i, id] of ids.entries()) {
+        const updated = await tx.update(rules).set({ position: i + 1 }).where(and(eq(rules.id, id), eq(rules.userId, c.var.auth.userId)));
+        if (!updated.rowCount) throw new ActionError('not found', 404);
+      }
     });
     return c.json((await listRules()).filter((r) => ruleVisible(c.var.auth.scope, r)));
   })

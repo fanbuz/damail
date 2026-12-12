@@ -17,6 +17,7 @@ import { accountsUsingProxy, listProxies, proxyInput, proxyUrl, proxyUrlById, pr
 import { providers } from '../sync/providers.js';
 import { iconDomain, senderIcon } from '../services/sender-icons.js';
 import { L } from '../i18n/index.js';
+import { pruneAnalysisScope } from '../services/analysis-scope.js';
 import { removeAccountRaw } from '../services/raw-gc.js';
 import { invalidateAccounts, accountScopeSql } from '../services/tenancy.js';
 
@@ -218,16 +219,18 @@ export const adminRoutes = new Hono<AppEnv>()
     if (backfill) await syncEngine.stopAccount(id);
     const row = await db.transaction(async (tx) => {
       const [updated] = await tx.update(accounts).set(patch).where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId))).returning();
+      if (!updated) return;
       // Graph 的 lastUid 是本地 UID 分配计数器（nextUid），归零会让新导入的历史邮件撞上已有 UID，只能清 delta 游标。
       if (backfill) {
-        const reset = updated!.protocol === 'graph' ? { deltaLink: null } : { lastUid: 0, highestModseq: null, deltaLink: null };
+        const reset = updated.protocol === 'graph' ? { deltaLink: null } : { lastUid: 0, highestModseq: null, deltaLink: null };
         await tx.update(folders).set(reset).where(eq(folders.accountId, id));
       }
-      return updated!;
+      return updated;
     }).catch((err) => {
       if (backfill && existing.enabled) syncEngine.startAccount(id);
       throw err;
     });
+    if (!row) return c.json({ error: 'not found' }, 404);
     if (row.enabled) await syncEngine.restartAccount(id);
     else await syncEngine.stopAccount(id);
     return c.json(publicAccount(row));
@@ -247,7 +250,12 @@ export const adminRoutes = new Hono<AppEnv>()
     const existing = await db.query.accounts.findFirst({ where: and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId)) });
     if (!existing) return c.json({ error: 'not found' }, 404);
     await syncEngine.stopAccount(id);
-    await db.delete(accounts).where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId)));
+    const removed = await db.transaction(async (tx) => {
+      const [row] = await tx.delete(accounts).where(and(eq(accounts.id, id), eq(accounts.userId, c.var.auth.userId))).returning({ id: accounts.id });
+      if (row) await pruneAnalysisScope(tx, c.var.auth.userId);
+      return row;
+    });
+    if (!removed) return c.json({ error: 'not found' }, 404);
     invalidateAccounts(c.var.auth.userId);
     await closeAccountImapWriter(id);
     // 邮件记录随邮箱级联删除，原始邮件文件也一起删掉

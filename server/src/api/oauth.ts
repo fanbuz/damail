@@ -1,5 +1,6 @@
 import { Hono, type Context } from 'hono';
 import { readSession, requireAdmin, requireSession, type AppEnv } from '../auth/index.js';
+import { ActionError } from '../services/actions.js';
 import { audit } from '../lib/audit.js';
 import { OAUTH_PROVIDERS, completeOAuth, getOAuthConfig, oauthAuthorizeUrl, saveOAuthConfig, type OAuthProvider } from '../services/oauth.js';
 import { syncEngine } from '../sync/engine.js';
@@ -37,6 +38,7 @@ export const oauthRoutes = new Hono<AppEnv>()
     try {
       return c.redirect(await oauthAuthorizeUrl(p, c.var.auth.userId, accountId));
     } catch (err) {
+      if (err instanceof ActionError && err.status === 404) return c.notFound();
       return c.redirect(back(p, { oauth_error: (err as Error).message }));
     }
   })
@@ -59,6 +61,7 @@ export const oauthRoutes = new Hono<AppEnv>()
       if (account.enabled) await syncEngine.restartAccount(account.id);
       return c.redirect(back(p, { oauth: 'ok', email: account.email }));
     } catch (err) {
+      if (err instanceof ActionError && err.status === 404) return c.notFound();
       return c.redirect(back(p, { oauth_error: (err as Error).message }));
     }
   });

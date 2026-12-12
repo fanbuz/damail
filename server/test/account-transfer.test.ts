@@ -142,6 +142,7 @@ test('过户重映射标签、保留草稿和跟进，收窄规则和凭证，�
     userId, name: 'notices', type: 'webhook', configEnc: encryptChannelConfig({ url: 'https://example.com/notice' }), events: ['account.transfer', 'account.error'],
   });
   assert.equal((await member.request(path)).status, 404);
+  await ok(await admin.request('/api/admin/ai/analysis', write('PUT', { enabled: true, accountIds: [work.id] })));
   const abort = new AbortController();
   try {
     await setDisabled(alice.id, true);
@@ -157,6 +158,11 @@ test('过户重映射标签、保留草稿和跟进，收窄规则和凭证，�
   assert.ok((await db.query.users.findFirst({ where: eq(s.users.id, alice.id) }))!.disabledAt);
   await setDisabled(alice.id, false);
   await login(admin, 'alice');
+  const analysis = await ok(await admin.request('/api/admin/ai/analysis'));
+  assert.equal(analysis.enabled, false);
+  assert.deepEqual(analysis.accountIds, []);
+  const stored = await db.query.userSettings.findFirst({ where: eq(s.userSettings.userId, alice.id) });
+  assert.deepEqual(stored?.value.accountIds, []);
   for (const url of [path, draft, path + '/raw']) assert.equal((await admin.request(url)).status, 404);
   const detail = await ok(await member.request(path));
   assert.equal(detail.subject, messages.work.subject);
