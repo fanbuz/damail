@@ -12,6 +12,7 @@ import { labelsForMessages, labelsForThreads } from './labels.js';
 import { guardInsight, riskCondSql, risksFor, securityFor, securityMode, type RiskFilter } from './security.js';
 import { L } from '../i18n/index.js';
 import { completeMessage } from './message-source.js';
+import { accountOrder } from './account-order.js';
 
 /** 访问范围：API Key 可以限定只能看某些账户，null 表示全部 */
 export type Scope = { accountIds: number[] | null };
@@ -601,7 +602,7 @@ export async function getRaw(scope: Scope, messageId: number) {
   return readRaw(msg.rawPath);
 }
 
-export async function listAccountsWithStats(scope: Scope) {
+export async function listAccountsWithStats(scope: Scope, userId?: number) {
   const rows = await db
     .select({
       id: accounts.id,
@@ -622,7 +623,7 @@ export async function listAccountsWithStats(scope: Scope) {
       messageCount: sql<number>`(SELECT count(*) FROM messages mm WHERE mm.account_id = "accounts"."id")::int`,
     })
     .from(accounts)
-    .orderBy(asc(accounts.id));
+    .orderBy(...accountOrder(userId));
   return rows.filter((r) => inScope(scope, r.id));
 }
 

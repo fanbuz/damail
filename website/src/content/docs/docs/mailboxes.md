@@ -45,6 +45,12 @@ Microsoft mailboxes send and receive through the Graph API (some personal accoun
 While the app is in **Testing**, only test users can authorize and grants expire after 7 days. For personal use you can publish it; you will see an “unverified app” warning during sign-in — click continue.
 :::
 
+## Reorder accounts
+
+Once you have at least two accounts, click the sort icon next to **Accounts** in the mail sidebar or go to **Settings → Accounts → Reorder accounts**. Drag accounts or use the arrows to move them. You can also sort by name or restore the original order.
+
+Click **Save** to use this order on every device where you sign in. New accounts appear at the end of the list. Your default sender stays the same.
+
 ## Sync behavior
 
 - Inboxes use IMAP IDLE, so new mail arrives within a second; junk is checked every minute (verification codes often land there); other folders are polled
