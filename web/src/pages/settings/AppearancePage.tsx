@@ -51,27 +51,27 @@ function ModeThumb({ mode }: { mode: ThemeMode }) {
   );
 }
 
-function DesktopNotifications({ enabled }: { enabled: boolean }) {
+function DesktopNotifications({ enabled, userId }: { enabled: boolean; userId: number }) {
   const [permission, setPermission] = useState(desktopPermission);
   const [pending, setPending] = useState(false);
   useEffect(() => {
     const refresh = () => {
       const status = desktopPermission();
       setPermission(status);
-      if (enabled && status !== 'granted') setDesktopNotifications(false);
+      if (enabled && status !== 'granted') setDesktopNotifications(userId, false);
     };
     refresh();
     window.addEventListener('focus', refresh);
     return () => window.removeEventListener('focus', refresh);
-  }, [enabled]);
+  }, [enabled, userId]);
 
   const toggle = async (on: boolean) => {
-    if (!on) return setDesktopNotifications(false);
+    if (!on) return setDesktopNotifications(userId, false);
     setPending(true);
     try {
       const status = await Notification.requestPermission();
       setPermission(status);
-      setDesktopNotifications(status === 'granted');
+      setDesktopNotifications(userId, status === 'granted');
     } catch {
       setPermission('unsupported');
     } finally {
@@ -100,7 +100,7 @@ function DesktopNotifications({ enabled }: { enabled: boolean }) {
 }
 
 /** 基础设置 · 外观：明暗模式、主题色、组件大小、圆角、边框，选了立即生效，保存在本机浏览器 */
-export function AppearancePage() {
+export function AppearancePage({ userId }: { userId: number }) {
   const mode = useThemeMode();
   const accent = useAccent();
   const radius = useRadius();
@@ -108,7 +108,7 @@ export function AppearancePage() {
   const size = useComponentSize();
   const glass = useGlass();
   const motion = useMotion();
-  const desktop = useDesktopNotifications();
+  const desktop = useDesktopNotifications(userId);
   const custom = !ACCENTS.some((a) => a.color === accent);
   const changed = accent !== DEFAULT_ACCENT || mode !== 'system' || radius !== 'medium' || border !== 'normal' || size !== 'middle' || !glass || !motion || desktop;
 
@@ -196,7 +196,7 @@ export function AppearancePage() {
             </span>
             <Switch checked={motion} onChange={setMotion} aria-label={t.appearance.motion} />
           </div>
-          <DesktopNotifications enabled={desktop} />
+          <DesktopNotifications userId={userId} enabled={desktop} />
         </div>
 
         {/* 预览：主题色、圆角、边框在按钮、开关、链接、标签上的样子 */}
@@ -222,7 +222,7 @@ export function AppearancePage() {
                 setComponentSize('middle');
                 setGlass(true);
                 setMotion(true);
-                setDesktopNotifications(false);
+                setDesktopNotifications(userId, false);
               }}
             >
               {t.appearance.reset}

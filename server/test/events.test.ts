@@ -47,8 +47,9 @@ test('SSE 只向开启通知的有效网页会话发送收件箱摘要', async (
       assert.match(new TextDecoder().decode(ready.value), /event: ready/);
       return reader;
     };
+    assert.equal((await web.request(`/api/v1/events?inbox=1&userId=${env.users.bob.id}`, { signal: abort.signal })).status, 409);
     const plain = await subscribe('/api/v1/events');
-    const enabled = await subscribe('/api/v1/events?inbox=1');
+    const enabled = await subscribe(`/api/v1/events?inbox=1&userId=${env.users.alice.id}`);
     const api = await subscribe('/api/v1/events?inbox=1', { authorization: `Bearer ${env.apiKey.value}` });
     const event = newMessagesEvent(folder, 1, [mail]);
     bus.publish(event);

@@ -409,6 +409,9 @@ export const v1Routes = new Hono<AppEnv>()
 
   .get('/events', (c) => {
     const scope = c.var.auth.scope;
+    // 将浏览器连接绑定到页面载入时的用户，防止重连时 Cookie 已切换。
+    const expected = c.req.query('userId');
+    if (expected !== undefined && expected !== String(c.var.auth.userId)) return c.body(null, 409);
     const previews = c.var.auth.kind === 'session' && c.req.query('inbox') === '1';
     return streamSSE(c, async (stream) => {
       const queue: HubEvent[] = [];

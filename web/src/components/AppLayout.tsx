@@ -1,3 +1,4 @@
+import { publishIdentity } from '../lib/liveSession';
 import {
   AlertOutlined,
   ApiOutlined,
@@ -220,16 +221,16 @@ const STATUS_TOKEN: Record<Exclude<AccountSummary['status'], 'idle'>, 'colorPrim
   disabled: 'colorTextQuaternary',
 };
 
-export function AppLayout({ username }: { username: string }) {
+export function AppLayout({ username, userId }: { username: string; userId: number }) {
   return (
     <ComposeProvider>
-      <Shell username={username} />
+      <Shell userId={userId} username={username} />
     </ComposeProvider>
   );
 }
 
-function Shell({ username }: { username: string }) {
-  useLiveEvents();
+function Shell({ username, userId }: { username: string; userId: number }) {
+  useLiveEvents(userId);
   const compose = useCompose();
   const pending = usePendingDrafts();
   const pendingCount = pending.data?.length ?? 0;
@@ -705,6 +706,7 @@ function Shell({ username }: { username: string }) {
   const logout = async () => {
     try {
       await api('/api/auth/logout', { method: 'POST' });
+      publishIdentity(null);
     } catch (e) {
       message.error((e as Error).message);
       return;

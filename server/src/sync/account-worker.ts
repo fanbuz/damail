@@ -9,7 +9,7 @@ import { bus, newMessagesEvent } from '../lib/events.js';
 import { ingestMessage } from '../services/ingest.js';
 import { onNewMessage } from '../services/pipeline.js';
 import { createImapClient, describeImapError } from './imap.js';
-import { isDefaultSynced, refreshUnread, StatusReporter } from './status.js';
+import { arrivalPolicy, type SyncPhase, isDefaultSynced, refreshUnread, StatusReporter } from './status.js';
 import { L } from '../i18n/index.js';
 import { isMessageDataError } from '../lib/db-errors.js';
 
@@ -277,7 +277,12 @@ export class AccountWorker {
       let lastUid = folder.lastUid;
       let modseq = folder.highestModseq;
 
-      if (folder.uidValidity !== null && folder.uidValidity !== mb.uidValidity) {
+      // 空邮箱完成首次同步时没有 UID。非空邮箱的零游标可能是中断或扩大同步范围后的回溯。
+      let phase: SyncPhase = 'initial';
+      if (folder.uidValidity === mb.uidValidity) {
+        if (lastUid !== 0 || folder.totalCount === 0) phase = 'incremental';
+      } else if (folder.uidValidity !== null) {
+        phase = 'reset';
         // UIDVALIDITY 变化：服务器重建了文件夹，本地缓存全部作废
         await db.delete(messages).where(eq(messages.folderId, folder.id));
         lastUid = 0;
@@ -296,11 +301,7 @@ export class AccountWorker {
           uids = uids.filter((u) => u > lastUid);
         }
         const started = Date.now();
-        // 只有收件箱和垃圾邮件的增量新邮件进入自动化流程；首次回溯、UIDVALIDITY 重建不触发
-        const hot = folder.specialUse === '\\Inbox' || folder.specialUse === '\\Junk' || folder.path.toUpperCase() === 'INBOX';
-        // 空收件箱完成首次同步后 lastUid 仍为 0，下一封已经属于增量。
-        const incremental = lastUid !== 0 || (folder.uidValidity === mb.uidValidity && folder.totalCount === 0);
-        const done = await this.downloadNew(client, folder, uids, hot && lastUid !== 0, incremental);
+        const done = await this.downloadNew(client, folder, uids, phase);
         // 中途被停止时不推进 lastUid，下次从头补齐（已入库的会跳过）
         if (done) for (const u of uids) if (u > maxUid) maxUid = u;
         if (uids.length) {
@@ -337,8 +338,9 @@ export class AccountWorker {
   private syncDays = 90;
 
   /** 新邮件从新到旧分批下载，首次回溯时最新邮件最先可见；已入库的 UID 会跳过，中断后可续传 */
-  private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], automate: boolean, incremental: boolean): Promise<boolean> {
+  private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], phase: SyncPhase): Promise<boolean> {
     if (!uids.length) return true;
+    const { notify, automate } = arrivalPolicy(folder, phase);
     const sorted = [...uids].sort((a, b) => b - a);
     for (let i = 0; i < sorted.length; i += BATCH) {
       if (this.abort.signal.aborted) return false;
@@ -390,7 +392,7 @@ export class AccountWorker {
           console.warn(`[sync:${this.accountId}] ${folder.path} uid=${msg.uid} 邮件数据无法入库，已跳过：`, (err as Error).message);
           continue;
         }
-        if (incremental && row.inserted) incoming.push(row);
+        if (notify && row.inserted) incoming.push(row);
         if (automate && row.inserted) await onNewMessage(row.id, row.date);
       }
       bus.publish(newMessagesEvent(folder, fetched.length, incoming));

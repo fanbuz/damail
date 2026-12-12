@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { desktopKey } from './desktopNotifications';
 import { t } from '../i18n';
 
 /**
@@ -238,6 +239,30 @@ export const useMotion = () => motionPref.use() === 'on';
 
 // ---- 桌面通知 ----
 
-const desktopPref = createPref<'on' | 'off'>('damail.desktopNotifications', ['on', 'off'], 'off');
-export const setDesktopNotifications = (on: boolean) => desktopPref.set(on ? 'on' : 'off');
-export const useDesktopNotifications = () => desktopPref.use() === 'on';
+export function setDesktopNotifications(userId: number, on: boolean) {
+  try {
+    localStorage.setItem(desktopKey(userId), on ? 'on' : 'off');
+    window.dispatchEvent(new Event('damail:desktop'));
+  } catch {
+    // 无法保存偏好时保持关闭。
+  }
+}
+
+function subscribeDesktop(update: () => void) {
+  window.addEventListener('storage', update);
+  window.addEventListener('damail:desktop', update);
+  return () => {
+    window.removeEventListener('storage', update);
+    window.removeEventListener('damail:desktop', update);
+  };
+}
+
+export function useDesktopNotifications(userId: number) {
+  return useSyncExternalStore(subscribeDesktop, () => {
+    try {
+      return localStorage.getItem(desktopKey(userId)) === 'on';
+    } catch {
+      return false;
+    }
+  });
+}

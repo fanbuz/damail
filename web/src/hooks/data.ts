@@ -1,3 +1,4 @@
+import { openLiveSession } from '../lib/liveSession';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent } from 'react';
 import { useNavigate } from 'react-router';
@@ -82,23 +83,16 @@ export function useDraftList(status: string) {
 }
 
 /** 订阅服务端 SSE：有新邮件或状态变化时刷新相关查询 */
-export function useLiveEvents() {
+export function useLiveEvents(userId: number) {
   const qc = useQueryClient();
-  const desktop = useDesktopNotifications() && desktopPermission() === 'granted';
+  const desktop = useDesktopNotifications(userId) && desktopPermission() === 'granted';
   const navigate = useNavigate();
-  const onInbox = useEffectEvent((data: string) => {
-    if (desktop) void notifyInbox(data, t, navigate);
+  const onInbox = useEffectEvent((signal: AbortSignal, data: string) => {
+    if (desktop) void notifyInbox(userId, signal, data, t, navigate);
   });
   useEffect(() => {
-    if (desktop) return trackForeground();
-  }, [desktop]);
-  useEffect(() => {
-    let es: EventSource | null = null;
+    const release = desktop ? trackForeground(userId) : undefined;
     let timer: number | undefined;
-    let retryTimer: number | undefined;
-    let retries = 0;
-    let connected = false;
-    let disposed = false;
     const pending = new Set<string>();
     const schedule = (...keys: string[]) => {
       keys.forEach((k) => pending.add(k));
@@ -109,57 +103,30 @@ export function useLiveEvents() {
       }, 600);
     };
 
-    // 服务端每 25 秒发一次 ping；代理没把断开传过来时连接看着还在，其实已经收不到事件
-    let lastSeen = Date.now();
-    const seen = () => (lastSeen = Date.now());
-    const watchdog = window.setInterval(() => {
-      if (es && es.readyState !== EventSource.CLOSED && Date.now() - lastSeen > 60_000) {
-        es.close();
-        connect();
-      }
-    }, 15_000);
-
-    const connect = () => {
-      seen();
-      es = new EventSource(desktop ? '/api/v1/events?inbox=1' : '/api/v1/events');
-      es.addEventListener('ping', seen);
-      es.addEventListener('message', seen);
-      es.addEventListener('ready', () => {
-        seen();
-        // 断开期间漏掉的事件没法补发，重连上以后整体刷新一次
-        if (connected || retries) schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft');
-        connected = true;
-        retries = 0;
-      });
-      // 服务重启时代理会返回 502，浏览器收到错误状态就不再自动重连，这里自己重建
-      es.addEventListener('error', () => {
-        if (es?.readyState !== EventSource.CLOSED || disposed) return;
-        es.close();
-        window.clearTimeout(retryTimer);
-        retryTimer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** retries++));
-      });
+    const stop = openLiveSession(userId, desktop, (es, signal, reconnect) => {
+      if (reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft'));
       es.addEventListener('messages.new', (e) => {
-        seen();
         schedule('threads', 'thread', 'accounts', 'folders', 'stats');
-        onInbox((e as MessageEvent).data);
+        onInbox(signal, (e as MessageEvent).data);
       });
-      es.addEventListener('messages.updated', () => (seen(), schedule('threads', 'thread', 'accounts', 'folders', 'stats')));
-      es.addEventListener('account.status', () => (seen(), schedule('accounts', 'folders')));
-      es.addEventListener('followups.updated', () => (seen(), schedule('threads', 'thread', 'stats')));
+      es.addEventListener('messages.updated', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats'));
+      es.addEventListener('account.status', () => schedule('accounts', 'folders'));
+      es.addEventListener('followups.updated', () => schedule('threads', 'thread', 'stats'));
       es.addEventListener('drafts.updated', (e) => {
-        seen();
         schedule('drafts', 'draft', 'stats');
         // 写信组件据此提示「已发送 / 发送失败」
         window.dispatchEvent(new CustomEvent('damail:draft', { detail: JSON.parse((e as MessageEvent).data) }));
       });
-    };
-    connect();
-    return () => {
-      disposed = true;
-      window.clearInterval(watchdog);
+    }, () => {
       window.clearTimeout(timer);
-      window.clearTimeout(retryTimer);
-      es?.close();
+      release?.();
+      qc.clear();
+      window.location.reload();
+    });
+    return () => {
+      stop();
+      release?.();
+      window.clearTimeout(timer);
     };
-  }, [qc, desktop]);
+  }, [qc, desktop, userId]);
 }

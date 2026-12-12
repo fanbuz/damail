@@ -1,9 +1,20 @@
 import { eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { accounts, folders, type Account } from '../db/schema.js';
+import { accounts, folders, type Account, type Folder } from '../db/schema.js';
 import { bus } from '../lib/events.js';
 import { emitEvent } from '../services/notify.js';
 import { L } from '../i18n/index.js';
+
+export type SyncPhase = 'initial' | 'incremental' | 'reset';
+
+/** 仅增量新增的收件箱邮件提醒，垃圾邮件也执行自动化。重建游标与首次回溯都只刷新列表。 */
+export function arrivalPolicy(folder: Pick<Folder, 'path' | 'specialUse'>, phase: SyncPhase) {
+  const inbox = folder.specialUse ? folder.specialUse === '\\Inbox' : folder.path.toUpperCase() === 'INBOX';
+  return {
+    notify: phase === 'incremental' && inbox,
+    automate: phase === 'incremental' && (inbox || folder.specialUse === '\\Junk'),
+  };
+}
 
 // 新发现的文件夹默认同步这几类，其他文件夹由用户在「同步文件夹」里开启；已有文件夹保留用户的设置
 const DEFAULT_SYNCED = ['\\Inbox', '\\Sent', '\\Drafts', '\\Junk', '\\Trash'];

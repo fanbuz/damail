@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import appearance from '../src/i18n/messages/appearance.ts';
 import reader from '../src/i18n/messages/reader.ts';
-import { desktopContent, desktopPermission, notifyInbox } from '../src/lib/desktopNotifications.ts';
+import { desktopKey, desktopContent, desktopPermission, notifyInbox } from '../src/lib/desktopNotifications.ts';
 
 const en = { appearance: appearance.en, reader: reader.en };
 const zh = { appearance: appearance.zh, reader: reader.zh };
@@ -28,7 +28,7 @@ test('不安全上下文和缺少 Notification 时安全退出', async () => {
   assert.equal(desktopPermission(), 'insecure');
   window.isSecureContext = true;
   assert.equal(desktopPermission(), 'unsupported');
-  await notifyInbox('{}', en, assert.fail);
+  await notifyInbox(1, new AbortController().signal, '{}', en, assert.fail);
 });
 
 test('前台和重复事件静默，后台单击通知聚焦并打开会话', async () => {
@@ -43,7 +43,7 @@ test('前台和重复事件静默，后台单击通知聚焦并打开会话', as
   Object.defineProperty(navigator, 'locks', {
     value: {
       request: (_, fn) => fn(),
-      query: async () => ({ held: otherTabActive ? [{ name: 'damail.foreground' }] : [] }),
+      query: async () => ({ held: otherTabActive ? [{ name: 'damail.foreground:1' }] : [] }),
     },
     configurable: true,
   });
@@ -56,7 +56,8 @@ test('前台和重复事件静默，后台单击通知聚焦并打开会话', as
     }
     close() { this.closed = true; }
   };
-  const receive = (id) => notifyInbox(JSON.stringify({ inbox: { count: 1, messages: [{ ...mail, id }] } }), en, (to) => (url = to));
+  const session = new AbortController();
+  const receive = (id, user = 1) => notifyInbox(user, session.signal, JSON.stringify({ inbox: { count: 1, messages: [{ ...mail, id }] } }), en, (to) => (url = to));
   await receive(1);
   active = false;
   await receive(1);
@@ -66,13 +67,24 @@ test('前台和重复事件静默，后台单击通知聚焦并打开会话', as
   Notification.permission = 'denied';
   await receive(4);
   Notification.permission = 'granted';
-  await notifyInbox('{}', en, assert.fail);
+  await notifyInbox(1, new AbortController().signal, '{}', en, assert.fail);
   assert.equal(shown.length, 0);
   await Promise.all([receive(2), receive(2)]);
   assert.equal(shown.length, 1);
-  assert.equal(shown[0].tag, 'damail-inbox');
+  assert.equal(shown[0].tag, 'damail-inbox:1');
+  assert.notEqual(desktopKey(1), desktopKey(2));
+  otherTabActive = true;
+  await receive(2, 2);
+  assert.equal(shown[1].tag, 'damail-inbox:2');
+  otherTabActive = false;
   shown[0].onclick();
   assert.equal(active, true);
   assert.equal(shown[0].closed, true);
   assert.equal(url, '/mail?view=inbox&thread=gm%3A1%3Aa%26b');
+  active = false;
+  const pending = receive(5);
+  session.abort();
+  await pending;
+  assert.equal(shown.length, 2);
+  assert.equal(shown[1].closed, true);
 });
