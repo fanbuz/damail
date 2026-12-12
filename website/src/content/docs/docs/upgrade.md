@@ -19,6 +19,8 @@ docker compose pull && docker compose up -d
 
 Database migrations run on startup. Back up the database before upgrading.
 
+The [agent operations guide](/docs/agent-operations/#upgrade-with-a-backup) covers a verified database, `/data` and `.env` backup, startup checks and restoring the matching database and image if you roll back.
+
 To pin a version, set it in `.env`:
 
 ```ini

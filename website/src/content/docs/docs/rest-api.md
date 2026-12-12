@@ -3,7 +3,7 @@ title: REST API
 description: REST endpoints, the inbox rule format and webhooks
 ---
 
-Every endpoint accepts `Authorization: Bearer <API key>`, or a web session. Permissions match [MCP](/docs/mcp/#permissions); the required one is noted in parentheses.
+The public `/api/v1` endpoints use `Authorization: Bearer <API key>` or a web session, subject to the endpoint's requirements. Permissions match [MCP](/docs/mcp/#permissions) and appear in parentheses.
 
 Message details, attachments and raw `.eml` downloads fetch and cache the complete original if background sync stored a truncated preview. The first read may take longer; later reads use the local cache. Failed downloads return an error and can be retried.
 
@@ -55,13 +55,13 @@ Message details, attachments and raw `.eml` downloads fetch and cache the comple
 | POST | `/api/v1/rules/reorder` | `{ids}` set the order (automation) |
 | GET | `/api/v1/channels` | Notification channels without config (automation) |
 
-Ignore-list endpoints require `automation` permission and access to **all** mailboxes:
+Ignore-list endpoints require `automation` permission and the **all mailboxes** scope for the credential’s DaMail account:
 
 - `GET /api/v1/ignored-senders`: list ignored senders
 - `POST /api/v1/ignored-senders`: add `{pattern}`, e.g. `{"pattern":"@example.com"}`
 - `DELETE /api/v1/ignored-senders/:pattern`: remove a pattern; URL-encode the address or domain
 
-Account-scoped keys cannot read or change this global list. Adding a pattern removes matching senders' existing AI analysis, matching MCP. Mailbox onboarding, credentials and other administrative settings remain managed through the web app.
+The ignore list is personal to the DaMail account. Keys limited to specific mailboxes cannot read or change it. Adding a pattern removes matching senders' existing AI analysis in that account, matching MCP. Manage mailbox onboarding, credentials and other administrative settings in the web app.
 
 Rule format:
 
@@ -78,6 +78,42 @@ Rule format:
 
 - `field`: `from` `to` `subject` `body` `any` (`op`: `contains` `not_contains` `equals` `regex`); `category` `priority` `has_attachment` `unread` `needs_reply` `has_code` (`op`: `is` `is_not`)
 - `type`: `notify` (`channelId`) `mark_read` `star` `archive` `move` (`folderId`) `junk` `trash` `ai_reply` (`instruction`)
+
+## Member and identity management
+
+These endpoints require an administrator's `dm_session` web cookie. A request authenticated only with a Bearer API key, OAuth access token or SCIM token gets `401 {"error":"unauthorized"}`. Use [SCIM](/docs/sso-scim/#scim-curl-examples) for programmatic provisioning. Send `x-damail: 1` on all writes and `Content-Type: application/json` when sending JSON.
+
+Common errors are `403 admin_required` for member sessions, `403 password_change_required` when the session must change its temporary password, and `403 missing x-damail header` for writes without the required header. Errors use `{"error":"..."}`. Field validation errors use HTTP 400 and may contain a human-readable message. The `/api/admin/sso` routes use `500 identity_management_failed` for unexpected failures.
+
+`Member` contains `id`, `username`, `role`, `locale`, `disabled`, `breakGlass`, `createdAt` and `accountCount`. `role` is `member` or `admin`. Local passwords for creation and reset are 8–200 characters and require a change on the next sign-in. `:id` and `:identityId` are positive integers.
+
+| Method | Path | Auth | JSON body | Success | Endpoint errors |
+|---|---|---|---|---|---|
+| GET | `/api/admin/users` | Admin session | — | `200 {items: Member[]}` with `canResetPassword` per item | — |
+| POST | `/api/admin/users` | Admin session | `{username, password, role?}`. Username is trimmed, 1–64 characters. Default role is `member`. | `201 Member` | `409 username_taken` |
+| PATCH | `/api/admin/users/:id` | Admin session | `{role?, disabled?}` with at least one field | `200 Member` | `404 not found`, `409 last_admin`, `cannot_modify_self`, `break_glass_protected` |
+| POST | `/api/admin/users/:id/reset-password` | Admin session | `{password}` | `200 {ok:true}` | `404 not found`, `409 cannot_modify_self`, `break_glass_protected`, `password_login_disabled` |
+| POST | `/api/admin/users/:id/break-glass` | Admin session | `{enabled, currentPassword}` | `200 Member`. Enabling protection on an unprotected account replaces the caller's session cookie. | `403 break_glass_self_required`, `404 user_not_found`, `409 break_glass_password_required`, `400` incorrect password, `429` rate limit |
+| DELETE | `/api/admin/users/:id` | Admin session | — | `200 {ok:true}` | `404 not found`, `409 last_admin`, `cannot_modify_self`, `break_glass_protected` |
+| GET | `/api/admin/sso/providers` | Admin session | — | `200 {items: Provider[]}` | — |
+| GET | `/api/admin/sso/providers/:id` | Admin session | — | `200 Provider` | `404 provider_not_found` |
+| POST | `/api/admin/sso/providers` | Admin session | `ProviderInput` | `201 Provider` | `409 already_exists` |
+| PUT | `/api/admin/sso/providers/:id` | Admin session | `ProviderInput`. Omit `clientSecret` to keep it, or pass `""` to clear it. | `200 Provider` | `404 provider_not_found`, `409 provider_identity_immutable`, `last_login_method`, `already_exists` |
+| POST | `/api/admin/sso/providers/:id/test` | Admin session | — | `200 {ok:true, issuer, signingKeys, callbackUrl, backchannelLogoutUrl, rpLogout}` | `404 provider_not_found`, `400 issuer_mismatch`, `invalid_discovery`, `invalid_jwks`, `502 idp_request_failed`, `invalid_idp_response` |
+| DELETE | `/api/admin/sso/providers/:id` | Admin session | — | `200 {ok:true}` | `404 provider_not_found`, `409 last_login_method`, `break_glass_protected` |
+| GET | `/api/admin/sso/policy` | Admin session | — | `200 {disableMemberPassword, scimHardDelete}` | — |
+| PUT | `/api/admin/sso/policy` | Admin session | `{disableMemberPassword?, scimHardDelete?}`. Omitted booleans default to `false`. | `200 {disableMemberPassword, scimHardDelete}` | — |
+| GET | `/api/admin/sso/identities` | Admin session | — | `200 {items: Identity[]}` with provider `name` and `slug` | — |
+| GET | `/api/admin/sso/users/:id/identities` | Admin session | — | `200 {items: Identity[]}` | — |
+| POST | `/api/admin/sso/users/:id/identities` | Admin session | `{providerId, subject, email?}` | `201 Identity` | `404 user_not_found`, `provider_not_found`, `409 identity_already_bound`, `break_glass_protected` |
+| DELETE | `/api/admin/sso/users/:id/identities/:identityId` | Admin session | — | `200 {ok:true}` | `404 identity_not_found`, `user_not_found`, `409 last_login_method`, `break_glass_protected` |
+| GET | `/api/admin/sso/tokens` | Admin session | — | `200 {baseUrl, items: ScimToken[]}` | — |
+| POST | `/api/admin/sso/tokens` | Admin session | `{name, providerId}` | `201 ScimToken` with one-time `token` | `404 provider_not_found` |
+| DELETE | `/api/admin/sso/tokens/:id` | Admin session | — | `200 {ok:true}` | `404 token_not_found` |
+
+`ProviderInput` requires `slug`, `name`, `issuer` and `clientId`. Optional fields are `type` (`oidc`), `clientSecret`, `scopes`, `claims` (`username`, `email`, `name`, `groups`), `allowedEmailDomains`, `jitProvisioning`, `defaultRole`, `adminGroups`, `requireEmailVerified` and `enabled`. Preserve settings on PUT by including their existing values. See [OIDC configuration](/docs/sso-scim/#addresses-and-configuration) for behavior and defaults.
+
+`Provider` includes the saved settings (excluding the secret), `id`, `hasClientSecret`, `callbackUrl`, `backchannelLogoutUrl`, `createdAt` and `updatedAt`. `Identity` contains `id`, `userId`, `providerId`, `subject`, `email` and `lastLoginAt`. The per-user listing and binding routes also include `createdAt` on each identity. `ScimToken` contains `id`, `name`, `prefix`, `providerId`, `createdAt`, `lastUsedAt` and `revokedAt`.
 
 ## Webhook
 

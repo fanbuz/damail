@@ -19,6 +19,8 @@ docker compose pull && docker compose up -d
 
 数据库迁移在启动时自动执行。升级前建议先备份数据库。
 
+[Agent 运维手册](/zh/docs/agent-operations/#带备份的升级)包含数据库、`/data` 和 `.env` 的备份与校验、启动检查，以及回滚时如何恢复匹配的数据库与镜像。
+
 想固定在某个版本，在 `.env` 里写：
 
 ```ini
