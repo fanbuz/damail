@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Drawer, Flex, Popconfirm, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { SignatureModal } from '../../components/SignatureModal';
+import { AccountOrderButton } from '../../components/AccountOrderButton';
 import { useSearchParams } from 'react-router';
 import { api, type Account, type AccountSummary, type Folder } from '../../api';
 import { useAccounts, useFolders } from '../../hooks/data';
@@ -116,16 +117,19 @@ export function AccountsPage() {
           </Typography.Title>
           <Typography.Text type="secondary">{t.accounts.desc}</Typography.Text>
         </div>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => {
-            setEditing(null);
-            setFormOpen(true);
-          }}
-        >
-          {t.accounts.add}
-        </Button>
+        <Space wrap>
+          <AccountOrderButton accounts={accounts.data ?? []} />
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setEditing(null);
+              setFormOpen(true);
+            }}
+          >
+            {t.accounts.add}
+          </Button>
+        </Space>
       </Flex>
       <TableFill>
         {(y) => (

@@ -1984,6 +1984,27 @@ button.assistant-context:hover {
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
+.account-order {
+  max-height: 48vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-border-radius-lg);
+}
+.account-order-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  cursor: grab;
+  user-select: none;
+}
+.account-order-row + .account-order-row {
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+.account-order-row:hover {
+  background: var(--ant-color-fill-quaternary);
+}
 /* 邮箱范围卡片：列数和最多显示行数由组件通过 CSS 变量传进来，超出的行在框内滚动 */
 .account-scope {
   --account-scope-item-height: 60px;
