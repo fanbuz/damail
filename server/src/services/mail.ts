@@ -257,6 +257,28 @@ function sameMailKey(m: SQL, fallback: SQL) {
     ELSE ${m}.message_id || chr(10) || lower(coalesce(${m}.from_address, '')) || chr(10) || ${m}.subject END`;
 }
 
+// 两种列表都只取摘要列，长正文、附件清单、搜索全文等留到阅读时再取。
+const summaryColumns = {
+  id: messages.id,
+  accountId: messages.accountId,
+  subject: messages.subject,
+  snippet: messages.snippet,
+  fromName: messages.fromName,
+  fromAddress: messages.fromAddress,
+  seen: messages.seen,
+  flagged: messages.flagged,
+  hasAttachments: messages.hasAttachments,
+};
+const insightColumns = {
+  messageId: messageInsights.messageId,
+  category: messageInsights.category,
+  priority: messageInsights.priority,
+  needsReply: messageInsights.needsReply,
+  replyDismissedAt: messageInsights.replyDismissedAt,
+  extracted: messageInsights.extracted,
+  phishing: messageInsights.phishing,
+};
+
 /** 按会话补全列表需要的字段：最后一封的内容、参与人、未读和星标汇总；合并了副本的，未读、星标、邮箱把副本也算上 */
 async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest_id: string; copy_threads?: string[] }[], scope: Scope) {
   const scopeCond = scope.accountIds ? (scope.accountIds.length ? sql`AND m2.account_id = ANY(${sql.param(scope.accountIds)}::int[])` : sql`AND false`) : sql``;
@@ -269,7 +291,7 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
 
   const [latest, aggregates, threadLabels] = await Promise.all([
     db
-      .select({ m: messages, insight: messageInsights })
+      .select({ m: summaryColumns, insight: insightColumns })
       .from(messages)
       .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
       .where(inArray(messages.id, latestIds)),
@@ -388,7 +410,7 @@ export function inScope(scope: Scope, accountId: number) {
 }
 
 /** 列表里只带标签需要的字段 */
-function briefInsight(i: MessageInsight | null) {
+function briefInsight(i: Pick<MessageInsight, keyof typeof insightColumns> | null) {
   if (!i) return null;
   const dismissed = Boolean(i.replyDismissedAt);
   return {
