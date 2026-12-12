@@ -76,6 +76,8 @@ description: REST API、收信规则格式和 Webhook
 }
 ```
 
+请求中的 `accountIds`（MCP 为 `account_ids`）传 `[]` 或 `null` 都表示全部邮箱，保存为 `null`。更新时省略该字段会保留原范围。过户使规则失去最后一个指定邮箱时，规则会停用，返回的 `accountIds: []` 表示不匹配任何邮箱。此时只传 `{"enabled":true}` 会返回 400。请在启用时显式指定范围，例如 `{"enabled":true,"accountIds":[7]}`。
+
 - `field`：`from` `to` `subject` `body` `any`（`op`：`contains` `not_contains` `equals` `regex`）；`category` `priority` `has_attachment` `unread` `needs_reply` `has_code`（`op`：`is` `is_not`）
 - `type`：`notify`（`channelId`）`mark_read` `star` `archive` `move`（`folderId`）`junk` `trash` `ai_reply`（`instruction`）
 
@@ -95,8 +97,8 @@ description: REST API、收信规则格式和 Webhook
 | POST | `/api/admin/users/:id/reset-password` | 管理员会话 | `{password}` | `200 {ok:true}` | `404 not found`，`409 cannot_modify_self`、`break_glass_protected`、`password_login_disabled` |
 | POST | `/api/admin/users/:id/break-glass` | 管理员会话 | `{enabled, currentPassword}` | `200 Member`，首次启用保护时换发当前会话 Cookie | `403 break_glass_self_required`，`404 user_not_found`，`409 break_glass_password_required`，`400` 密码错误，`429` 限流 |
 | GET | `/api/admin/users/:id/accounts` | 管理员会话 | — | `200 {items:[{id,email}]}` | `404 not found` |
-| POST | `/api/admin/accounts/:id/transfer` | 管理员会话 | `{toUserId}`，接手成员的正整数 ID | `200 {id,email,userId}` | `404 account_not_found`、`target_user_not_found`，`409 same_owner`、`target_user_disabled` |
-| DELETE | `/api/admin/users/:id` | 管理员会话 | 无邮箱时可省略。有邮箱时二选一，`{transferAccountsTo: userId}` 或 `{deleteAccounts:true}` | `200 {ok:true}` | `404 not found`、`target_user_not_found`，`409 member_has_accounts`、`same_owner`、`target_user_disabled`、`last_admin`、`cannot_modify_self`、`break_glass_protected` |
+| POST | `/api/admin/accounts/:id/transfer` | 管理员会话 | `{toUserId}`，接手成员的正整数 ID | `200 {id,email,userId}` | `404 account_not_found`、`target_user_not_found`，`409 source_member_active`、`same_owner`、`target_user_disabled` |
+| DELETE | `/api/admin/users/:id` | 管理员会话 | 无邮箱时可省略。有邮箱时二选一，`{transferAccountsTo: userId}` 或 `{deleteAccounts:true}` | `200 {ok:true}` | `404 not found`、`target_user_not_found`，`409 member_has_accounts`、`source_member_active`、`same_owner`、`target_user_disabled`、`last_admin`、`cannot_modify_self`、`break_glass_protected` |
 | GET | `/api/admin/sso/providers` | 管理员会话 | — | `200 {items: Provider[]}` | — |
 | GET | `/api/admin/sso/providers/:id` | 管理员会话 | — | `200 Provider` | `404 provider_not_found` |
 | POST | `/api/admin/sso/providers` | 管理员会话 | `ProviderInput` | `201 Provider` | `400 invalid_session_max_age`，`409 already_exists` |
@@ -113,7 +115,9 @@ description: REST API、收信规则格式和 Webhook
 | POST | `/api/admin/sso/tokens` | 管理员会话 | `{name, providerId}` | `201 ScimToken`，附带仅显示一次的 `token` | `404 provider_not_found` |
 | DELETE | `/api/admin/sso/tokens/:id` | 管理员会话 | — | `200 {ok:true}` | `404 token_not_found` |
 
-邮箱清单和过户接口只返回元数据。接手人必须存在、未停用且不是当前所有者。有邮箱时，未指定有效的唯一处置方式会返回 `409 {"error":"member_has_accounts","accounts":[{"id":7,"email":"sales@example.com"}]}`。核对清单后，传 `{"transferAccountsTo":3}` 在同一事务中移交所有邮箱并删除原成员，或传 `{"deleteAccounts":true}` 永久删除该成员和全部邮件。详见[成员离职与邮箱过户](/zh/docs/teams/#成员离职与邮箱过户)。
+离职交接先调用 `PATCH /api/admin/users/:id` 并传 `{"disabled":true}`。停用会结束成员会话，防止管理员悄悄接管在用邮箱。单个过户和带 `transferAccountsTo` 的删除都会在事务中检查原成员状态。若原成员仍在职或已重新启用，接口返回 `409 {"error":"source_member_active"}`。单个过户后原成员保持停用。在职成员之间的交接由后续的[共享与委派设计（上游议题 #37）](https://github.com/gopkg-dev/damail/issues/37)提供，管理员不能代办。
+
+邮箱清单和过户接口只返回元数据。接手人必须存在、未停用且不是当前所有者。有邮箱时，未指定有效的唯一处置方式会返回 `409 {"error":"member_has_accounts","accounts":[{"id":7,"email":"sales@example.com"}]}`。核对清单后，传 `{"transferAccountsTo":3}` 在同一事务中移交所有邮箱并删除原成员，或传 `{"deleteAccounts":true}` 永久删除该成员和全部邮件。永久删除无须先停用。详见[成员离职与邮箱过户](/zh/docs/teams/#成员离职与邮箱过户)。
 
 `ProviderInput` 必填 `slug`、`name`、`issuer`、`clientId`。可选字段为 `type`（`oidc`）、`clientSecret`、`scopes`、`claims`（`username`、`email`、`name`、`groups`）、`allowedEmailDomains`、`jitProvisioning`、`defaultRole`、`adminGroups`、`requireEmailVerified`、`sessionMaxAgeSec`、`enabled`。PUT 时省略 `clientSecret` 或 `sessionMaxAgeSec` 会保留原值。更改 Issuer 或 Client ID 时，已有密钥须显式替换或清空。其他设置如需保留，请提交其现有值。行为与默认值见 [OIDC 配置](/zh/docs/sso-scim/)。
 

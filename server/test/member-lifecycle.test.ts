@@ -95,6 +95,7 @@ test('CLI 救援立即吊销 HTTP 会话和 SSE，并与网页恢复共用邮箱
     try {
       const [id] = await ownedAccountIds(users.bob.id);
       assert.ok(id && !(await ownedAccountIds(users.alice.id)).includes(id));
+      assert.equal((await admin.request(route, write('PATCH', { disabled: true }))).status, 200);
       const beforeTransfer = connections;
       const res = await admin.request(`/api/admin/accounts/${id}/transfer`, write('POST', { toUserId: users.alice.id }));
       assert.equal(res.status, 200);

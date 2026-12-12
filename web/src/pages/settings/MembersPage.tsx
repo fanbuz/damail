@@ -24,6 +24,7 @@ function actionError(error: unknown, kind: Action['kind']) {
     if (error.code === 'break_glass_admin_required') return t.members.breakGlassAdminRequired;
     if (error.code === 'break_glass_password_required') return t.members.breakGlassPasswordRequired;
     if (error.code === 'member_has_accounts' || error.code === 'account_not_found') return t.members.accountsChanged;
+    if (error.code === 'source_member_active') return t.members.disableBeforeTransfer;
     if (error.code === 'target_user_not_found' || error.code === 'target_user_disabled') return t.members.targetUnavailable;
     if (error.code === 'same_owner') return t.members.sameOwner;
     if (error.code === 'last_admin') return t.members.lastAdmin;
@@ -148,6 +149,7 @@ function MailboxDialog({ action, users, close }: { action: MailboxAction; users:
   const { message } = App.useApp();
   const qc = useQueryClient();
   const { user, kind } = action;
+  const canTransfer = users.some((u) => u.id === user.id && u.disabled);
   const m = t.members;
   const c = t.common;
   const accounts = useQuery({
@@ -163,11 +165,12 @@ function MailboxDialog({ action, users, close }: { action: MailboxAction; users:
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const deleting = kind === 'delete';
-  const moving = !deleting || (items.length > 0 && !permanent);
+  const moving = canTransfer && (!deleting || (items.length > 0 && !permanent));
+  const confirmingDeletion = deleting && (!items.length || permanent);
   const mismatch = confirmation.length > 0 && confirmation !== user.username;
   const ready = accounts.isSuccess && !accounts.isFetching &&
     (deleting || items.some((a) => a.id === accountId)) &&
-    (moving ? targets.some((u) => u.id === toUserId) : confirmation === user.username);
+    (moving ? targets.some((u) => u.id === toUserId) : confirmingDeletion && confirmation === user.username);
 
   const submit = async () => {
     if (!ready || saving) return;
@@ -209,21 +212,25 @@ function MailboxDialog({ action, users, close }: { action: MailboxAction; users:
               {items.map((a) => <li key={a.id}>{a.email}</li>)}
             </ul>
             <Form.Item>
-              <Radio.Group value={permanent} onChange={(e) => { setPermanent(e.target.value); setConfirmation(''); }}>
-                <Radio value={false}>{m.transferRecommended}</Radio>
-                <Radio value={true}>{m.permanent}</Radio>
+              <Radio.Group value={moving ? 'transfer' : permanent ? 'delete' : undefined}
+                onChange={(e) => { setPermanent(e.target.value === 'delete'); setConfirmation(''); }}>
+                <Radio value="transfer" disabled={!canTransfer}>{m.transferRecommended}</Radio>
+                <Radio value="delete">{m.permanent}</Radio>
               </Radio.Group>
             </Form.Item>
           </>}
-          {!deleting && <Form.Item label={m.mailbox} required>
+          {!canTransfer && (!deleting || items.length > 0) && error !== m.disableBeforeTransfer &&
+            <Alert type="info" showIcon title={m.disableBeforeTransfer} style={{ marginBottom: 16 }} />}
+          {!deleting && canTransfer && <Form.Item label={m.mailbox} required>
             <Select value={accountId} onChange={setAccountId} options={items.map((a) => ({ value: a.id, label: a.email }))} />
           </Form.Item>}
-          {moving ? <>
+          {moving && <>
             <Form.Item label={m.transferTo} required>
               <Select value={toUserId} onChange={setToUserId} options={targets.map((u) => ({ value: u.id, label: u.username }))} />
             </Form.Item>
             <Alert type="info" showIcon title={m.transferHint} />
-          </> : <>
+          </>}
+          {confirmingDeletion && <>
             <Alert type="warning" showIcon title={items.length ? m.deleteWarning : m.deleteMemberWarning} style={{ marginBottom: 16 }} />
             <Form.Item label={m.confirmUsername(user.username)} required
               validateStatus={mismatch ? 'error' : undefined} help={mismatch ? m.usernameMismatch : undefined}
@@ -291,7 +298,10 @@ export function MembersPage({ currentUserId }: { currentUserId: number }) {
                     menu={{
                       items: [
                         ...(user.accountCount > 0 && users.data?.items.some((u) => u.id !== user.id && !u.disabled)
-                          ? [{ key: 'transfer', label: m.transfer }] : []),
+                          ? [{
+                            key: 'transfer', disabled: !user.disabled,
+                            label: <>{m.transfer}{!user.disabled && <div><small>{m.disableBeforeTransfer}</small></div>}</>,
+                          }] : []),
                         ...(user.id === currentUserId ? [] : [
                           { key: 'role', label: m.changeRole },
                           { key: 'status', label: user.disabled ? c.enable : c.disable },

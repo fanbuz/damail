@@ -48,14 +48,18 @@ Administrators can change roles and enable or disable accounts in **Members**. D
 
 ## Offboarding and mailbox transfers
 
-Each mailbox has one owner at a time. This model suits individual work mailboxes. Shared mailboxes and delegated access are under discussion in [upstream issue #37](https://github.com/gopkg-dev/damail/issues/37).
+Each mailbox has one owner at a time. When a member leaves, **disable the member before transferring any mailboxes**. Disabling ends existing sessions, preventing an administrator from silently transferring an active member’s mailbox to themselves to read the mail. Handovers between active members are planned as part of [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
 
-When a member leaves, you can disable their account first. In **Settings → Members**, open their action menu and choose **Transfer mailbox** to move one mailbox to another active member. To hand over all mailboxes and remove the member, choose **Delete**, check the list, keep the default transfer option and select the recipient. The transfer and deletion commit together. Only choose **Permanently delete all mail** if the mail is no longer needed. Enter the username to confirm this irreversible action.
+1. In **Settings → Members**, disable the departing member.
+2. Open their action menu and choose **Transfer mailbox**. Select an active recipient for each mailbox. The previous owner stays disabled.
+3. Optionally, choose **Delete** after the handover. If one person will receive all mailboxes, you can also choose **Delete → Transfer to another member** after disabling the owner. Review the list and select the recipient. All transfers and the deletion commit together.
+
+Only choose **Permanently delete all mail** if the mail is no longer needed. This option is also available for active members. Enter the username to confirm the irreversible deletion.
 
 - **Mailbox data** includes connection settings, sending aliases, signatures, past mail, originals, attachments, AI analysis, drafts (including those awaiting approval), scheduled mail, follow-ups and unsubscribe records. Review scheduled mail before handover because it remains scheduled.
 - **Labels** match by name in any language, ignoring case. Existing recipient labels take precedence. Otherwise DaMail copies the names, color and descriptions. The previous owner's labels remain available for other mailboxes. Suggestions involving transferred mail are discarded in full.
 - **Personal data** stays with its owner, including contact notes, ignored senders, rules, notification channels, API keys and MCP OAuth grants. DaMail removes the mailbox from explicit scopes and disables rules or revokes credentials that lose their last mailbox. All-mailbox scopes follow ownership. The recipient’s existing rules, subscriptions and all-mailbox grants apply to incoming mailboxes.
-- **Audit records** use `account.transfer`. Both active members can receive notifications by subscribing to **Mailbox transfer**. The previous owner loses access to the mailbox.
+- **Audit records** use `account.transfer`. Recipients can subscribe to **Mailbox transfer** notifications. Disabled members receive no channel notifications. Re-enabling the previous owner does not restore access to transferred mailboxes.
 
 ## Reset a member’s password
 

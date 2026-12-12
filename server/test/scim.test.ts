@@ -122,7 +122,7 @@ test('last admin protected for active=false and both delete modes', async () => 
 test('SCIM 物理删除拒绝清除仍有邮箱的成员', async () => {
   const { work } = env.accounts;
   const path = `/api/admin/accounts/${work.id}/transfer`;
-  assert.equal((await adminRequest(path, 'POST', { toUserId: Number(userId) })).status, 200);
+  await env.db.update(env.schema.accounts).set({ userId: Number(userId) }).where(eq(env.schema.accounts.id, work.id));
   assert.equal((await request(`/Users/${userId}`, 'DELETE')).status, 204);
   await adminRequest('/api/admin/sso/policy', 'PUT', { scimHardDelete: true });
   const res = await request(`/Users/${userId}`, 'DELETE');

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { eq } from 'drizzle-orm';
-import { Browser, obtainTokens, PASSWORD, setup, type Env } from './helpers.js';
+import { eq, sql } from 'drizzle-orm';
+import { Browser, callTool, obtainTokens, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;
 let admin: Browser;
 let member: Browser;
+let operator: Browser;
+let operatorId: number;
 const write = (method: string, body?: unknown) => ({
   method, headers: { 'x-damail': '1', 'content-type': 'application/json' }, body: JSON.stringify(body),
 });
@@ -21,13 +23,24 @@ async function error(res: Response, status: number, code: string) {
   assert.equal(res.status, status);
   assert.equal((await res.json()).error, code);
 }
+async function login(browser: Browser, username: string) {
+  await ok(await browser.request('/api/auth/login', write('POST', { username, password: PASSWORD })));
+}
+async function setDisabled(id: number, disabled: boolean) {
+  await ok(await operator.request(user(id), write('PATCH', { disabled })));
+}
 before(async () => {
   env = await setup();
   admin = new Browser(env.base);
   member = new Browser(env.base);
-  for (const [browser, username] of [[admin, 'alice'], [member, 'bob']] as const) {
-    await ok(await browser.request('/api/auth/login', write('POST', { username, password: PASSWORD })));
-  }
+  operator = new Browser(env.base);
+  const [other] = await env.db.insert(env.schema.users).values({
+    username: 'operator', role: 'admin', passwordHash: env.users.alice.passwordHash,
+  }).returning();
+  operatorId = other!.id;
+  await login(admin, 'alice');
+  await login(member, 'bob');
+  await login(operator, 'operator');
 });
 after(async () => { await env?.close(); });
 
@@ -40,11 +53,51 @@ test('仅管理员会话可查看交接清单和过户，校验目标及邮箱',
   await error(await fetch(env.base + path, { ...post(bob.id), headers: { authorization: `Bearer ${env.apiKey.value}` } }), 401, 'unauthorized');
   assert.equal((await admin.request(path, write('POST'))).status, 400);
   await error(await admin.request(transfer(99999), post(bob.id)), 404, 'account_not_found');
-  await error(await admin.request(path, post(alice.id)), 409, 'same_owner');
-  await error(await admin.request(path, post(99999)), 404, 'target_user_not_found');
-  const [disabled] = await env.db.insert(env.schema.users).values({ username: 'disabled', passwordHash: alice.passwordHash, disabledAt: new Date() }).returning();
-  await error(await admin.request(path, post(disabled!.id)), 409, 'target_user_disabled');
-  await ok(await admin.request(user(disabled!.id), write('DELETE')));
+  await error(await admin.request(path, post(bob.id)), 409, 'source_member_active');
+  await error(await admin.request(user(bob.id), write('DELETE', { transferAccountsTo: alice.id })), 409, 'source_member_active');
+});
+
+test('等待成员变更锁期间重新启用原成员，单个过户和删除并移交都被拒绝', async () => {
+  const { db, schema: s, users: { alice, bob } } = env;
+  const { userLock } = await import('../src/services/member-lock.js');
+  const { setMemberAccess } = await import('../src/sso/lifecycle.js');
+  const [source] = await db.insert(s.users).values({ username: 'departing', passwordHash: alice.passwordHash }).returning();
+  const id = source!.id;
+  const [mailbox] = await db.insert(s.accounts).values({
+    userId: id, name: 'test', email: 'test@local.test', username: 'test',
+    imapHost: '127.0.0.1', secretEnc: 'x', enabled: false,
+  }).returning();
+  const move = (toUserId: number) => admin.request(transfer(mailbox!.id), write('POST', { toUserId }));
+  const remove = () => admin.request(user(id), write('DELETE', { transferAccountsTo: alice.id }));
+  await error(await move(alice.id), 409, 'source_member_active');
+  await error(await remove(), 409, 'source_member_active');
+  await setDisabled(id, true);
+  await error(await move(id), 409, 'same_owner');
+  await error(await move(99999), 404, 'target_user_not_found');
+  await setDisabled(bob.id, true);
+  await error(await move(bob.id), 409, 'target_user_disabled');
+  await setDisabled(bob.id, false);
+  await login(member, 'bob');
+
+  for (const request of [() => move(alice.id), remove]) {
+    await setDisabled(id, true);
+    let pending!: Promise<Response>;
+    await db.transaction(async (tx) => {
+      await userLock(tx);
+      pending = request();
+      // 确认请求实际阻塞在本事务的咨询锁上，再提交重新启用。
+      const signal = AbortSignal.timeout(5000);
+      while (!(await tx.execute(sql`SELECT 1 FROM pg_locks WHERE locktype = 'advisory'
+        AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`)).rowCount) {
+        await delay(10, undefined, { signal });
+      }
+      await setMemberAccess(tx, id, { disabled: false });
+    });
+    await error(await pending, 409, 'source_member_active');
+    assert.equal((await db.query.accounts.findFirst({ where: eq(s.accounts.id, mailbox!.id) }))?.userId, id);
+  }
+  await ok(await admin.request(user(id), write('DELETE', { deleteAccounts: true })));
+  assert.equal(await db.$count(s.accounts, eq(s.accounts.id, mailbox!.id)), 0);
 });
 
 test('过户重映射标签、保留草稿和跟进，收窄规则和凭证，断开旧流并切换通知归属', async () => {
@@ -79,8 +132,10 @@ test('过户重映射标签、保留草稿和跟进，收窄规则和凭证，�
   await db.insert(s.followUps).values({ accountId: work.id, messageId: messages.work.messageId!, status: 'due' });
   await db.update(s.drafts).set({ status: 'pending' }).where(eq(s.drafts.id, drafts.web.id));
   await db.insert(s.rules).values([
-    { userId: alice.id, name: 'one', accountIds: [work.id] }, { userId: alice.id, name: 'two', accountIds: [work.id, home.id] },
+    { userId: alice.id, name: 'one', accountIds: [work.id], conditions: [{ field: 'subject', op: 'contains', value: 'mail' }] },
+    { userId: alice.id, name: 'two', accountIds: [work.id, home.id] },
     { userId: alice.id, name: 'all' }, { userId: bob.id, name: 'recipient' },
+    { userId: alice.id, name: 'cleared', accountIds: [work.id] },
   ]);
   const { encryptChannelConfig } = await import('../src/services/notify.js');
   for (const userId of [alice.id, bob.id]) await db.insert(s.channels).values({
@@ -89,15 +144,19 @@ test('过户重映射标签、保留草稿和跟进，收窄规则和凭证，�
   assert.equal((await member.request(path)).status, 404);
   const abort = new AbortController();
   try {
-    const stream = await admin.request('/api/v1/events', { signal: abort.signal });
+    await setDisabled(alice.id, true);
+    const stream = await member.request('/api/v1/events', { signal: abort.signal });
     const reader = stream.body!.getReader();
     assert.match(Buffer.from((await reader.read()).value!).toString(), /event: ready/);
-    const result = await ok(await admin.request(transfer(work.id), write('POST', { toUserId: bob.id })));
+    const result = await ok(await operator.request(transfer(work.id), write('POST', { toUserId: bob.id })));
     assert.deepEqual(result, { id: work.id, email: work.email, userId: bob.id });
     const timeout = setTimeout(() => abort.abort(), 3000);
     try { assert.equal((await reader.read()).done, true); } finally { clearTimeout(timeout); }
   } finally { abort.abort(); }
 
+  assert.ok((await db.query.users.findFirst({ where: eq(s.users.id, alice.id) }))!.disabledAt);
+  await setDisabled(alice.id, false);
+  await login(admin, 'alice');
   for (const url of [path, draft, path + '/raw']) assert.equal((await admin.request(url)).status, 404);
   const detail = await ok(await member.request(path));
   assert.equal(detail.subject, messages.work.subject);
@@ -118,25 +177,71 @@ test('过户重映射标签、保留草稿和跟进，收窄规则和凭证，�
   const keys = await db.select().from(s.apiKeys).orderBy(s.apiKeys.id);
   assert.deepEqual(keys.map((k) => k.accountIds), [null, [home.id], []]);
   assert.ok(keys[2]!.revokedAt && !keys[2]!.keyEnc);
-  assert.equal(await resolveOAuthToken(onlyToken), null);
-  for (const token of [bothToken, allToken]) assert.deepEqual((await resolveOAuthToken(token))!.scope.accountIds, [home.id]);
+  for (const token of [onlyToken, bothToken, allToken]) assert.equal(await resolveOAuthToken(token), null);
   const grants = await db.select().from(s.mcpAuthorizations).orderBy(s.mcpAuthorizations.id);
   assert.deepEqual(grants.map((g) => g.accountIds), [null, [home.id], []]);
   assert.ok(grants[2]!.revokedAt);
   assert.equal(await db.$count(s.oauthPayloads, eq(s.oauthPayloads.grantId, grants[2]!.grantId)), 0);
   const rules = await db.select().from(s.rules).orderBy(s.rules.id);
-  assert.deepEqual(rules.map((r) => [r.accountIds, r.enabled]), [[[], false], [[home.id], true], [null, true], [null, true]]);
-  assert.equal((await admin.request(`/api/v1/rules/${rules[0]!.id}`, write('PATCH', { enabled: true }))).status, 400);
+  assert.deepEqual(rules.map((r) => [r.accountIds, r.enabled]), [[[], false], [[home.id], true], [null, true], [null, true], [[], false]]);
+  const { ruleMatches } = await import('../src/services/rules.js');
+  for (const message of [messages.work, messages.home]) {
+    assert.equal(ruleMatches({ ...rules[0]!, accountIds: null }, { message, insight: null }), true);
+    assert.equal(ruleMatches(rules[0]!, { message, insight: null }), false);
+  }
   const { emitEvent } = await import('../src/services/notify.js');
   await emitEvent('account.error', { title: 'test', body: 'test', data: { accountId: work.id } });
   const notices = await db.select().from(s.jobs).where(eq(s.jobs.type, 'notify'));
   const recipients = (event: string) => notices.filter((n) => (n.payload.notice as { event: string }).event === event).map((n) => n.payload.userId).sort();
-  assert.deepEqual(recipients('account.transfer'), [alice.id, bob.id]);
+  assert.deepEqual(recipients('account.transfer'), [bob.id]);
   assert.deepEqual(recipients('account.error'), [bob.id]);
   const log = await db.query.auditLogs.findFirst({ where: eq(s.auditLogs.action, 'account.transfer') });
-  assert.equal(log!.actor, `user:${alice.id}`);
+  assert.equal(log!.actor, `user:${operatorId}`);
   assert.equal(log!.accountId, work.id);
   assert.deepEqual(log!.detail, { from: alice.id, to: bob.id, email: work.email });
+});
+
+test('REST 和 MCP 输入空数组表示全部邮箱，过户清空的规则须显式重选范围才能启用', async () => {
+  const { db, schema: s, accounts: { home } } = env;
+  const key = (await ok(await admin.request('/api/admin/api-keys',
+    write('POST', { name: 'rules', scopes: ['automation'] })))).key;
+  const input = {
+    name: 'rest', conditions: [{ field: 'subject', op: 'contains', value: 'mail' }], actions: [{ type: 'star' }],
+  };
+  const rest = await ok(await admin.request('/api/v1/rules', write('POST', { ...input, accountIds: [] })));
+  assert.equal(rest.accountIds, null);
+  const trial = await ok(await admin.request('/api/v1/rules/test', write('POST', { ...input, accountIds: [] })));
+  assert.equal(trial.matched, 1);
+  const created = await callTool(env, key, 'create_rule', { ...input, name: 'mcp', account_ids: [] });
+  assert.ok(created.json.result && !created.json.result.isError, created.text);
+  assert.equal(JSON.parse(created.json.result.content![0]!.text).accountIds, null);
+
+  const cleared = await db.query.rules.findFirst({ where: eq(s.rules.name, 'one') });
+  assert.deepEqual(cleared?.accountIds, []);
+  const id = cleared!.id;
+  const patch = (body: unknown) => admin.request(`/api/v1/rules/${id}`, write('PATCH', body));
+  const rejected = await patch({ enabled: true });
+  assert.equal(rejected.status, 400);
+  const hint = /请先为规则选择邮箱|Select a mailbox for this rule first/;
+  assert.match((await rejected.json()).error, hint);
+  const denied = await callTool(env, key, 'update_rule', { id, enabled: true });
+  assert.equal(denied.json.result?.isError, true);
+  assert.match(denied.json.result!.content![0]!.text, hint);
+  const renamed = await ok(await patch({ name: 'renamed' }));
+  assert.equal(renamed.enabled, false);
+  assert.deepEqual(renamed.accountIds, []);
+  const selected = await ok(await patch({ enabled: true, accountIds: [home.id] }));
+  assert.equal(selected.enabled, true);
+  assert.deepEqual(selected.accountIds, [home.id]);
+  const other = await db.query.rules.findFirst({ where: eq(s.rules.name, 'cleared') });
+  const all = await callTool(env, key, 'update_rule', { id: other!.id, enabled: true, account_ids: [] });
+  assert.ok(all.json.result && !all.json.result.isError, all.text);
+  const updated = JSON.parse(all.json.result.content![0]!.text);
+  assert.equal(updated.accountIds, null);
+  assert.equal(updated.enabled, true);
+  assert.equal((await ok(await patch({ accountIds: [] }))).accountIds, null);
+  await ok(await patch({ enabled: false }));
+  assert.equal((await ok(await patch({ enabled: true }))).enabled, true);
 });
 
 test('管理员代办过户仍无法读信，已排队的邮件通知不再发送给原成员', async () => {
@@ -151,8 +256,11 @@ test('管理员代办过户仍无法读信，已排队的邮件通知不再发�
   const notices = await db.select().from(s.jobs).where(eq(s.jobs.type, 'notify'));
   const queued = notices.find((row) => (row.payload.notice as { title: string }).title === 'before');
   assert.equal(queued!.payload.userId, bob.id);
+  await setDisabled(bob.id, true);
   const result = await ok(await admin.request(transfer(work.id), write('POST', { toUserId: recipient!.id })));
   assert.deepEqual(result, { id: work.id, email: work.email, userId: recipient!.id });
+  await setDisabled(bob.id, false);
+  await login(member, 'bob');
   for (const denied of [admin, member]) assert.equal((await denied.request(path)).status, 404);
   assert.equal((await ok(await browser.request(path))).subject, messages.work.subject);
 
@@ -173,13 +281,18 @@ test('管理员代办过户仍无法读信，已排队的邮件通知不再发�
       await delay(30, undefined, { signal });
     }
   } finally { stopJobs(); }
+  await setDisabled(recipient!.id, true);
   await ok(await admin.request(transfer(work.id), write('POST', { toUserId: bob.id })));
   await ok(await admin.request(user(recipient!.id), write('DELETE')));
 });
 
 test('删除前必须二选一，批量移交失败时保留原成员，成功时保留邮件和排队任务', async () => {
   const { db, schema: s, users: { alice, bob }, accounts: { work, home }, messages, drafts } = env;
-  await ok(await admin.request(transfer(home.id), write('POST', { toUserId: bob.id })));
+  await setDisabled(alice.id, true);
+  await ok(await operator.request(transfer(home.id), write('POST', { toUserId: bob.id })));
+  await setDisabled(alice.id, false);
+  await login(admin, 'alice');
+  await ok(await admin.request(user(operatorId), write('DELETE')));
   const path = user(bob.id);
   const items = [work, home].map(({ id, email }) => ({ id, email }));
   assert.deepEqual(await ok(await admin.request(path + '/accounts')), { items });
@@ -188,6 +301,7 @@ test('删除前必须二选一，批量移交失败时保留原成员，成功�
     assert.equal(res.status, 409);
     assert.deepEqual(await res.json(), { error: 'member_has_accounts', accounts: items });
   }
+  await ok(await admin.request(path, write('PATCH', { disabled: true })));
   await error(await admin.request(path, write('DELETE', { transferAccountsTo: 99999 })), 404, 'target_user_not_found');
   assert.deepEqual(await ok(await admin.request(path + '/accounts')), { items });
   await db.insert(s.jobs).values({ type: 'process_message', payload: { messageId: messages.work.id, userId: bob.id } });

@@ -64,15 +64,16 @@ const action = z
     if (a.type === 'notify' && !a.channelId) ctx.addIssue({ code: 'custom', message: L('通知动作需要选择渠道', 'Choose a channel for the notify action') });
   });
 
-export const ruleInput = z.object({
+const ruleFields = z.object({
   name: z
     .string()
     .trim()
     .min(1, { error: () => L('请填写规则名称', 'Enter a rule name') })
     .max(100),
-  enabled: z.boolean().default(true),
-  accountIds: z.array(z.number().int()).min(1, { error: () => L('请选择邮箱', 'Select a mailbox') }).nullish(),
-  match: z.enum(['all', 'any']).default('all'),
+  enabled: z.boolean(),
+  // 仅将请求中的空数组归一为全部邮箱，过户清空的存储值仍不匹配任何邮箱。
+  accountIds: z.array(z.number().int()).transform((ids) => ids.length ? ids : null).nullish(),
+  match: z.enum(['all', 'any']),
   conditions: z
     .array(condition)
     .min(1, { error: () => L('至少需要一个条件', 'Add at least one condition') })
@@ -81,8 +82,16 @@ export const ruleInput = z.object({
     .array(action)
     .min(1, { error: () => L('至少需要一个动作', 'Add at least one action') })
     .max(10),
-  stopProcessing: z.boolean().default(false),
+  stopProcessing: z.boolean(),
 });
+
+// 默认值仅用于完整规则，局部更新必须保留未提交的字段。
+export const ruleInput = ruleFields.extend({
+  enabled: ruleFields.shape.enabled.default(true),
+  match: ruleFields.shape.match.default('all'),
+  stopProcessing: ruleFields.shape.stopProcessing.default(false),
+});
+const rulePatch = ruleFields.partial().extend({ position: z.number().int().optional() });
 
 export type RuleInput = z.infer<typeof ruleInput>;
 
@@ -193,17 +202,22 @@ export async function createRule(input: RuleInput) {
   const [{ max }] = await db.select({ max: sql<number>`coalesce(max(${rules.position}), 0)::int` }).from(rules).where(eq(rules.userId, currentUserId()));
   const [row] = await db
     .insert(rules)
-    .values({ ...data, userId: currentUserId(), accountIds: data.accountIds?.length ? data.accountIds : null, position: max + 1 })
+    .values({ ...data, userId: currentUserId(), position: max + 1 })
     .returning();
   return row!;
 }
 
 export async function updateRule(id: number, input: Partial<RuleInput> & { position?: number }) {
-  const data = ruleInput.partial().extend({ position: z.number().int().optional() }).parse(input);
+  const data = rulePatch.parse(input);
+  if (!Object.keys(data).length) return getVisibleRule(tenantScope(), id);
   await validateReferences(data);
-  const patch: Partial<typeof rules.$inferInsert> = { ...data };
-  if ('accountIds' in data) patch.accountIds = data.accountIds?.length ? data.accountIds : null;
-  const [row] = await db.update(rules).set(patch).where(and(eq(rules.id, id), eq(rules.userId, currentUserId()))).returning();
+  // 在写入时检查范围，避免读取规则后发生过户。NULL 代表全部邮箱，允许直接启用。
+  const checkScope = data.enabled && data.accountIds === undefined;
+  const [row] = await db.update(rules).set(data).where(and(
+    eq(rules.id, id), eq(rules.userId, currentUserId()),
+    checkScope ? sql`cardinality(${rules.accountIds}) IS DISTINCT FROM 0` : undefined,
+  )).returning();
+  if (!row && checkScope) throw new ActionError(L('请先为规则选择邮箱', 'Select a mailbox for this rule first'));
   return row ?? null;
 }
 

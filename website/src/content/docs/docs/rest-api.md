@@ -76,6 +76,8 @@ Rule format:
 }
 ```
 
+In requests, `accountIds` (MCP `account_ids`) accepts either `[]` or `null` for all mailboxes. Both are stored as `null`. Omit the field on update to preserve the current scope. When a transfer removes the last selected mailbox, the rule is disabled and the response shows `accountIds: []`, meaning it matches no mailboxes. Sending only `{"enabled":true}` then returns 400. Specify the scope explicitly when enabling the rule, for example `{"enabled":true,"accountIds":[7]}`.
+
 - `field`: `from` `to` `subject` `body` `any` (`op`: `contains` `not_contains` `equals` `regex`); `category` `priority` `has_attachment` `unread` `needs_reply` `has_code` (`op`: `is` `is_not`)
 - `type`: `notify` (`channelId`) `mark_read` `star` `archive` `move` (`folderId`) `junk` `trash` `ai_reply` (`instruction`)
 
@@ -95,8 +97,8 @@ Common errors are `403 admin_required` for member sessions, `403 password_change
 | POST | `/api/admin/users/:id/reset-password` | Admin session | `{password}` | `200 {ok:true}` | `404 not found`, `409 cannot_modify_self`, `break_glass_protected`, `password_login_disabled` |
 | POST | `/api/admin/users/:id/break-glass` | Admin session | `{enabled, currentPassword}` | `200 Member`. Enabling protection on an unprotected account replaces the caller's session cookie. | `403 break_glass_self_required`, `404 user_not_found`, `409 break_glass_password_required`, `400` incorrect password, `429` rate limit |
 | GET | `/api/admin/users/:id/accounts` | Admin session | — | `200 {items:[{id,email}]}` | `404 not found` |
-| POST | `/api/admin/accounts/:id/transfer` | Admin session | `{toUserId}`, the recipient’s positive integer ID | `200 {id,email,userId}` | `404 account_not_found`, `target_user_not_found`, `409 same_owner`, `target_user_disabled` |
-| DELETE | `/api/admin/users/:id` | Admin session | Optional without mailboxes. Otherwise send exactly one of `{transferAccountsTo: userId}` or `{deleteAccounts:true}`. | `200 {ok:true}` | `404 not found`, `target_user_not_found`, `409 member_has_accounts`, `same_owner`, `target_user_disabled`, `last_admin`, `cannot_modify_self`, `break_glass_protected` |
+| POST | `/api/admin/accounts/:id/transfer` | Admin session | `{toUserId}`, the recipient’s positive integer ID | `200 {id,email,userId}` | `404 account_not_found`, `target_user_not_found`, `409 source_member_active`, `same_owner`, `target_user_disabled` |
+| DELETE | `/api/admin/users/:id` | Admin session | Optional without mailboxes. Otherwise send exactly one of `{transferAccountsTo: userId}` or `{deleteAccounts:true}`. | `200 {ok:true}` | `404 not found`, `target_user_not_found`, `409 member_has_accounts`, `source_member_active`, `same_owner`, `target_user_disabled`, `last_admin`, `cannot_modify_self`, `break_glass_protected` |
 | GET | `/api/admin/sso/providers` | Admin session | — | `200 {items: Provider[]}` | — |
 | GET | `/api/admin/sso/providers/:id` | Admin session | — | `200 Provider` | `404 provider_not_found` |
 | POST | `/api/admin/sso/providers` | Admin session | `ProviderInput` | `201 Provider` | `400 invalid_session_max_age`, `409 already_exists` |
@@ -113,7 +115,9 @@ Common errors are `403 admin_required` for member sessions, `403 password_change
 | POST | `/api/admin/sso/tokens` | Admin session | `{name, providerId}` | `201 ScimToken` with one-time `token` | `404 provider_not_found` |
 | DELETE | `/api/admin/sso/tokens/:id` | Admin session | — | `200 {ok:true}` | `404 token_not_found` |
 
-Listing and transfer return mailbox metadata only. The recipient must exist, be active and differ from the current owner. If a member owns mailboxes and the request lacks a single valid choice, deletion returns `409 {"error":"member_has_accounts","accounts":[{"id":7,"email":"sales@example.com"}]}`. Review the list, then send `{"transferAccountsTo":3}` to transfer all mailboxes and delete the member in one transaction, or `{"deleteAccounts":true}` to permanently delete the member and all their mail. See [Offboarding and mailbox transfers](/docs/teams/#offboarding-and-mailbox-transfers).
+For offboarding, first send `PATCH /api/admin/users/:id` with `{"disabled":true}`. This ends the member’s sessions and prevents an administrator from silently taking over an active mailbox. Both single transfers and deletion with `transferAccountsTo` check the owner’s status inside the transaction. An active or re-enabled owner causes `409 {"error":"source_member_active"}`. A single transfer leaves the previous owner disabled. Handovers between active members are planned through [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
+
+Listing and transfer return mailbox metadata only. The recipient must exist, be active and differ from the current owner. If a member owns mailboxes and the request lacks a single valid choice, deletion returns `409 {"error":"member_has_accounts","accounts":[{"id":7,"email":"sales@example.com"}]}`. Review the list, then send `{"transferAccountsTo":3}` to transfer all mailboxes and delete the member in one transaction, or `{"deleteAccounts":true}` to permanently delete the member and all their mail. Permanent deletion is also available for active members. See [Offboarding and mailbox transfers](/docs/teams/#offboarding-and-mailbox-transfers).
 
 `ProviderInput` requires `slug`, `name`, `issuer` and `clientId`. Optional fields are `type` (`oidc`), `clientSecret`, `scopes`, `claims` (`username`, `email`, `name`, `groups`), `allowedEmailDomains`, `jitProvisioning`, `defaultRole`, `adminGroups`, `requireEmailVerified`, `sessionMaxAgeSec` and `enabled`. PUT preserves omitted `clientSecret` and `sessionMaxAgeSec` values. If the issuer or client ID changes, explicitly replace or clear any saved secret. Include existing values for other settings you want to keep. See [OIDC configuration](/docs/sso-scim/#addresses-and-configuration) for behavior and defaults.
 

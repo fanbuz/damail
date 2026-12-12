@@ -515,8 +515,6 @@ export const rulesRoutes = new Hono<AppEnv>()
   .patch('/:id', async (c) => {
     const rule = await getVisibleRule(c.var.auth.scope, Number(c.req.param('id')));
     const body = await c.req.json();
-    if (body.enabled && !('accountIds' in body) && rule.accountIds?.length === 0)
-      throw new ActionError(L('请先为规则选择邮箱', 'Select a mailbox for this rule first'));
     if ('accountIds' in body) assertRuleScope(c.var.auth.scope, body.accountIds);
     const row = await updateRule(rule.id, body);
     audit(actorOf(c.var.auth), 'rule.update', { target: `rule:${rule.id}` });

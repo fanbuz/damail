@@ -53,6 +53,10 @@ async function transferLabels(tx: Tx, ids: number[], from: number, to: number) {
 
 /** 调用方持有成员变更锁和邮箱行锁。一次处理同一成员的全部待交接邮箱。 */
 export async function transferAccounts(tx: Tx, owned: Mailbox[], from: number, to: number): Promise<Transfer[]> {
+  // 获取成员变更锁后重读，防止等待期间原成员已被重新启用。
+  const source = await tx.query.users.findFirst({ where: eq(users.id, from), columns: { disabledAt: true } });
+  if (!source?.disabledAt) throw new ActionError('source_member_active', 409);
+  if (!owned.length) return [];
   if (from === to) throw new ActionError('same_owner', 409);
   const target = await tx.query.users.findFirst({ where: eq(users.id, to), columns: { disabledAt: true } });
   if (!target) throw new ActionError('target_user_not_found', 404);

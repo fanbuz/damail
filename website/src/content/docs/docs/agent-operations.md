@@ -168,11 +168,13 @@ Expect `true`. Use the [SSO and SCIM guide](/docs/sso-scim/) for claims and poli
 
 ## Offboard a member
 
-1. Verify the departing member, business mailbox list and active recipients. Review pending approvals and scheduled sends. Back up data according to retention requirements.
-2. Disable the departing member in **Settings → Members** and check the provisioning source. SCIM DELETE disables by default. If physical deletion returns `409 member_has_accounts`, transfer the mailboxes first.
-3. Choose **Transfer mailbox** for each recipient. To transfer everything to one member and remove the original account at once, choose **Delete → Transfer to another member**. Avoid permanent deletion when retaining mail.
-4. Check `from`, `to` and `email` in each `account.transfer` audit entry. Have the recipient verify past mail, labels, drafts, follow-ups, sync and notification channels. Update provider credentials and authorizations as needed.
-5. If the original member still exists, verify a zero mailbox count before deleting them or retrying SCIM deletion.
+Follow **Disable → Transfer → Delete (optional)**. Disabling ends the member’s sessions and prevents administrators from silently taking over an active mailbox. Handovers between active members are planned through [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
+
+Verify the departing member, business mailbox list and active recipients. Review pending approvals and scheduled sends. Back up data according to retention requirements.
+
+1. **Disable** the departing member in **Settings → Members**. Check that the provisioning source will keep the member disabled. SCIM DELETE disables by default.
+2. **Transfer** each mailbox with **Transfer mailbox**. If you receive `409 source_member_active`, check the member’s status again. Verify `from`, `to` and `email` in each `account.transfer` audit entry. Have the recipient check past mail, labels, drafts, follow-ups, sync and notification channels. Update provider credentials and authorizations as needed.
+3. **Delete (optional)**. The previous owner stays disabled. Confirm the mailbox count is zero before deleting the member or retrying SCIM hard deletion. If you receive `409 member_has_accounts`, transfer the remaining mailboxes first. To transfer all mailboxes to one recipient and remove the member in one transaction, choose **Delete → Transfer to another member** after disabling the owner.
 
 ## Recover an administrator
 

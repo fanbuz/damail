@@ -62,7 +62,7 @@ export async function removeMemberInTransaction(tx: Tx, id: number, choice?: Rem
   await tx.execute(sql`SELECT 1 FROM users WHERE id = ${id} FOR UPDATE`);
   const owned = (await tx.execute<{ id: number; email: string }>(sql`SELECT id, email FROM accounts WHERE user_id = ${id} ORDER BY id FOR UPDATE`)).rows;
   if (owned.length && !choice) return { blocked: owned };
-  const transfers = owned.length && choice && 'transferAccountsTo' in choice
+  const transfers = choice && 'transferAccountsTo' in choice
     ? await transferAccounts(tx, owned, id, choice.transferAccountsTo) : [];
   const attachments = await tx.select({ id: drafts.id }).from(drafts).innerJoin(accounts, eq(accounts.id, drafts.accountId)).where(eq(accounts.userId, id));
   const identities = await tx.select().from(userIdentities).where(eq(userIdentities.userId, id));
