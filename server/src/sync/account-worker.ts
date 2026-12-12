@@ -5,7 +5,7 @@ import { db } from '../db/index.js';
 import { accounts, folders, messages, type Folder } from '../db/schema.js';
 import { accountCredentials, isReauthRequired } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
-import { bus } from '../lib/events.js';
+import { bus, newMessagesEvent } from '../lib/events.js';
 import { ingestMessage } from '../services/ingest.js';
 import { onNewMessage } from '../services/pipeline.js';
 import { createImapClient, describeImapError } from './imap.js';
@@ -298,7 +298,9 @@ export class AccountWorker {
         const started = Date.now();
         // 只有收件箱和垃圾邮件的增量新邮件进入自动化流程；首次回溯、UIDVALIDITY 重建不触发
         const hot = folder.specialUse === '\\Inbox' || folder.specialUse === '\\Junk' || folder.path.toUpperCase() === 'INBOX';
-        const done = await this.downloadNew(client, folder, uids, hot && lastUid !== 0);
+        // 空收件箱完成首次同步后 lastUid 仍为 0，下一封已经属于增量。
+        const incremental = lastUid !== 0 || (folder.uidValidity === mb.uidValidity && folder.totalCount === 0);
+        const done = await this.downloadNew(client, folder, uids, hot && lastUid !== 0, incremental);
         // 中途被停止时不推进 lastUid，下次从头补齐（已入库的会跳过）
         if (done) for (const u of uids) if (u > maxUid) maxUid = u;
         if (uids.length) {
@@ -335,7 +337,7 @@ export class AccountWorker {
   private syncDays = 90;
 
   /** 新邮件从新到旧分批下载，首次回溯时最新邮件最先可见；已入库的 UID 会跳过，中断后可续传 */
-  private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], automate = false): Promise<boolean> {
+  private async downloadNew(client: ImapFlow, folder: Folder, uids: number[], automate: boolean, incremental: boolean): Promise<boolean> {
     if (!uids.length) return true;
     const sorted = [...uids].sort((a, b) => b - a);
     for (let i = 0; i < sorted.length; i += BATCH) {
@@ -365,6 +367,7 @@ export class AccountWorker {
           fetched.push({ msg, truncated: true });
       }
 
+      const incoming = [];
       for (const { msg, truncated } of fetched) {
         if (!msg.source) continue;
         // 邮件数据本身有问题（重试也会失败）时只跳过这一封，否则后面的新邮件永远进不来；
@@ -387,9 +390,10 @@ export class AccountWorker {
           console.warn(`[sync:${this.accountId}] ${folder.path} uid=${msg.uid} 邮件数据无法入库，已跳过：`, (err as Error).message);
           continue;
         }
+        if (incremental && row.inserted) incoming.push(row);
         if (automate && row.inserted) await onNewMessage(row.id, row.date);
       }
-      bus.publish({ type: 'messages.new', accountId: this.accountId, folderId: folder.id, count: fetched.length });
+      bus.publish(newMessagesEvent(folder, fetched.length, incoming));
     }
     return true;
   }

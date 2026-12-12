@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, notInArray, or } from 'drizzle-orm';
 import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, folders, messages, type Account, type Folder } from '../db/schema.js';
-import { bus } from '../lib/events.js';
+import { bus, newMessagesEvent } from '../lib/events.js';
 import { readCapped } from '../lib/read-capped.js';
 import { ingestMessage } from '../services/ingest.js';
 import { isReauthRequired } from '../services/oauth.js';
@@ -211,7 +211,7 @@ export class GraphWorker {
 
   private async syncFolder(account: Account, folder: Folder) {
     if (!folder.remoteId) return;
-    const initial = !folder.deltaLink;
+    let initial = !folder.deltaLink;
     // 只有收件箱和垃圾邮件的增量新邮件进入自动化流程；首次回溯不触发
     const automate = HOT_FOLDERS.includes(folder.specialUse ?? '') && !initial;
     let url: string | undefined = folder.deltaLink ?? this.initialDeltaUrl(folder);
@@ -228,6 +228,7 @@ export class GraphWorker {
       } catch (err) {
         // 增量游标过期：从头同步（已入库的邮件只会更新标记）
         if (err instanceof GraphError && (err.status === 410 || err.code === 'SyncStateNotFound' || err.code === 'SyncStateInvalid')) {
+          initial = true;
           url = this.initialDeltaUrl(folder);
           continue;
         }
@@ -235,6 +236,7 @@ export class GraphWorker {
       }
 
       let newInPage = 0;
+      const incoming = [];
       for (const item of page.value) {
         if (this.abort.signal.aborted) return;
         if (item['@removed']) {
@@ -286,11 +288,12 @@ export class GraphWorker {
           continue;
         }
         newInPage++;
+        if (!initial && row.inserted) incoming.push(row);
         if (automate && row.inserted) await onNewMessage(row.id, row.date);
       }
       if (newInPage) {
         added += newInPage;
-        bus.publish({ type: 'messages.new', accountId: this.accountId, folderId: folder.id, count: newInPage });
+        bus.publish(newMessagesEvent(folder, newInPage, incoming));
       }
       url = page['@odata.nextLink'];
       deltaLink = page['@odata.deltaLink'] ?? deltaLink;

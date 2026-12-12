@@ -133,7 +133,7 @@ export const accentLabel = (color: string) => {
 // ---- 圆角、边框 ----
 
 /** 一个存在本机的枚举选项：读写 localStorage、应用到页面、通知订阅者 */
-function createPref<T extends string>(key: string, values: readonly T[], fallback: T, apply: (v: T) => void) {
+function createPref<T extends string>(key: string, values: readonly T[], fallback: T, apply?: (v: T) => void) {
   const read = (): T => {
     try {
       const v = localStorage.getItem(key);
@@ -145,7 +145,7 @@ function createPref<T extends string>(key: string, values: readonly T[], fallbac
   let value = read();
   const subs = new Set<() => void>();
   const run = () => {
-    apply(value);
+    apply?.(value);
     subs.forEach((l) => l());
   };
   run();
@@ -235,3 +235,9 @@ const motionPref = createPref<'on' | 'off'>('damail.motion', ['on', 'off'], 'on'
 });
 export const setMotion = (on: boolean) => motionPref.set(on ? 'on' : 'off');
 export const useMotion = () => motionPref.use() === 'on';
+
+// ---- 桌面通知 ----
+
+const desktopPref = createPref<'on' | 'off'>('damail.desktopNotifications', ['on', 'off'], 'off');
+export const setDesktopNotifications = (on: boolean) => desktopPref.set(on ? 'on' : 'off');
+export const useDesktopNotifications = () => desktopPref.use() === 'on';

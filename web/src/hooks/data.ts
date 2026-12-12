@@ -1,5 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent } from 'react';
+import { useNavigate } from 'react-router';
+import { t } from '../i18n';
+import { desktopPermission, notifyInbox, trackForeground } from '../lib/desktopNotifications';
+import { useDesktopNotifications } from '../lib/theme';
 import { api, type AccountSummary, type Category, type DraftSummary, type Folder, type Label, type PromptItem, type ProxyItem } from '../api';
 import { setCategoryCatalog } from '../components/Insight';
 
@@ -80,6 +84,14 @@ export function useDraftList(status: string) {
 /** 订阅服务端 SSE：有新邮件或状态变化时刷新相关查询 */
 export function useLiveEvents() {
   const qc = useQueryClient();
+  const desktop = useDesktopNotifications() && desktopPermission() === 'granted';
+  const navigate = useNavigate();
+  const onInbox = useEffectEvent((data: string) => {
+    if (desktop) void notifyInbox(data, t, navigate);
+  });
+  useEffect(() => {
+    if (desktop) return trackForeground();
+  }, [desktop]);
   useEffect(() => {
     let es: EventSource | null = null;
     let timer: number | undefined;
@@ -109,7 +121,7 @@ export function useLiveEvents() {
 
     const connect = () => {
       seen();
-      es = new EventSource('/api/v1/events');
+      es = new EventSource(desktop ? '/api/v1/events?inbox=1' : '/api/v1/events');
       es.addEventListener('ping', seen);
       es.addEventListener('message', seen);
       es.addEventListener('ready', () => {
@@ -126,7 +138,11 @@ export function useLiveEvents() {
         window.clearTimeout(retryTimer);
         retryTimer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** retries++));
       });
-      es.addEventListener('messages.new', () => (seen(), schedule('threads', 'thread', 'accounts', 'folders', 'stats')));
+      es.addEventListener('messages.new', (e) => {
+        seen();
+        schedule('threads', 'thread', 'accounts', 'folders', 'stats');
+        onInbox((e as MessageEvent).data);
+      });
       es.addEventListener('messages.updated', () => (seen(), schedule('threads', 'thread', 'accounts', 'folders', 'stats')));
       es.addEventListener('account.status', () => (seen(), schedule('accounts', 'folders')));
       es.addEventListener('followups.updated', () => (seen(), schedule('threads', 'thread', 'stats')));
@@ -145,5 +161,5 @@ export function useLiveEvents() {
       window.clearTimeout(retryTimer);
       es?.close();
     };
-  }, [qc]);
+  }, [qc, desktop]);
 }
