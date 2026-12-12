@@ -29,6 +29,10 @@ DAMAIL_VERSION=v0.2.0
 
 每个版本的变化见 [GitHub Releases](https://github.com/gopkg-dev/damail/releases)，网页上「设置 → 关于 → 更新日志」也能看到。
 
+## 成员安全记录迁移
+
+启动时迁移器自动应用 `0035_member_security`，新增 `security_events` 和 `users.unclaimed`。旧版本没有完整的登录历史，已有账户按已认领处理，启用中的成员可自行绑定身份。安全记录从升级后开始积累。首位用户和已有成员的个人 AI 偏好保持不变，新成员默认关闭自动分析。升级后核对迁移日志、现有会话和邮箱范围。
+
 ## 新版本提示
 
 DaMail 服务端每 6 小时读一次 GitHub 上最新的正式版本（预发布版本不算），所有用户共用这一份结果。有新版本时：

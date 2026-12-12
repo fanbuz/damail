@@ -97,6 +97,10 @@ Matching uses `(provider, sub)`. **A matching email never automatically links an
 - Unlinking requires a remaining usable password or another enabled identity. Unlinking revokes prior sessions and blocks JIT from reusing that subject. An administrator can explicitly bind it again. Deleting a provider checks for a remaining login method for all affected users.
 - Once a provider has bound identities or issued SCIM tokens, its issuer and Client ID are fixed. Create a new provider for a different identity namespace.
 
+Pre-binding is limited to disabled members or newly provisioned accounts with no prior sign-in and no mailboxes. Other members link identities in **Account settings → SSO identities**. Administrative links and unlinks appear in the member’s security history. Remove break-glass protection before changing identities.
+
+The same eligibility check applies when SCIM adds a subject or changes or clears `externalId`. Ineligible requests return `409 identity_bind_requires_unclaimed`. A bound subject remains immutable through SCIM. Member management, SCIM, group-based demotion, disabling or deleting providers and unlinking identities must leave at least one active administrator with a local password or an identity linked to an enabled provider.
+
 ## JIT or SCIM
 
 Choose **JIT** for accounts created when someone first signs in. Choose **SCIM** when your HR system or identity provider must provision accounts in advance and disable departing employees promptly. Both can coexist, but for centrally controlled membership leave JIT off.

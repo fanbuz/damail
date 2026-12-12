@@ -46,6 +46,12 @@ DaMail does not ship a preset account with a default password: shared default cr
 
 Administrators can change roles and enable or disable accounts in **Members**. DaMail keeps at least one active administrator and prevents administrators from deleting their own accounts.
 
+## Account security history
+
+Unread changes appear after sign-in. Mark individual entries as read or open **Account settings** to review earlier changes. The history covers deactivation, reactivation, password resets, administrative changes to sign-in identities and mailbox transfers in both directions. Each entry records the time and actor. Transfers include the mailbox address at the time. A transfer out and back leaves both entries visible.
+
+Administrators can verify their management actions in the audit log. Each affected member has a separate, private history. Subscribe to **Account security changes** on a personal notification channel for alerts. Disabled accounts retain their history and receive no alerts. Permanently deleting the member deletes their personal history.
+
 ## Offboarding and mailbox transfers
 
 Each mailbox has one owner at a time. When a member leaves, **disable the member before transferring any mailboxes**. Disabling ends existing sessions, preventing an administrator from silently transferring an active member’s mailbox to themselves to read the mail. Handovers between active members are planned as part of [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
@@ -82,9 +88,9 @@ If you use DaMail on your own, sign in as usual. The **Members** entry in Settin
 
 ## Who needs to be trusted
 
-DaMail enforces mailbox ownership in the application. All mailbox credentials on the instance are encrypted using the same `MASTER_KEY`. A server operator with access to the running service, the database and the key can technically access mailbox data and decrypt credentials. Host DaMail with an operator you trust. Grant the application’s Administrator role to trusted staff who can manage the instance and delete member accounts.
+The application administrator role grants no direct access to another member’s messages. The trust boundary includes server operators with direct access to the database, mail files and AI channel configuration. With the instance’s `MASTER_KEY`, they can decrypt mailbox credentials. Grant instance management and member deletion privileges only to trusted staff.
 
-When you use shared AI features, DaMail sends the data needed for the feature to the model endpoint configured by the instance administrator.
+Instance administrators choose the AI processor. AI features send the data they need to the configured model endpoint. Automatic analysis starts off for new members. They can review the channel, provider and endpoint hostname under **AI → Mail analysis** before opting in.
 
 ## Plan capacity
 

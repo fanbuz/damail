@@ -81,13 +81,28 @@ description: REST API、收信规则格式和 Webhook
 - `field`：`from` `to` `subject` `body` `any`（`op`：`contains` `not_contains` `equals` `regex`）；`category` `priority` `has_attachment` `unread` `needs_reply` `has_code`（`op`：`is` `is_not`）
 - `type`：`notify`（`channelId`）`mark_read` `star` `archive` `move`（`folderId`）`junk` `trash` `ai_reply`（`instruction`）
 
+## 个人安全记录与邮箱范围
+
+以下两个接口只接受本人网页会话。管理员无法指定其他用户。写请求须带 `x-damail: 1`。
+
+- `GET /api/auth/security-events` 按 ID 倒序返回 `{items}`，每页最多 50 条。`unread=1` 只列未读，`before=<id>` 查询更早记录。每条包含 `id`、`userId`、`createdAt`、`actor`、`event`、`email` 和 `readAt`。非过户事件的邮箱为空，未读时间为 null。
+- `POST /api/auth/security-events/:id/read` 标记已读，返回 `{ok:true}`。记录不存在或属于他人时返回 404。
+
+事件类型为 `transfer_out`、`transfer_in`、`password_reset`、`identity_bound`、`identity_unbound`、`disabled`、`enabled`。操作者为操作时的用户名，自动化操作使用 `scim:<id>` 或 `cli`。
+
+`POST /api/v1/messages/:id/reanalyze` 只在发起时与执行时均有权限的邮箱内同步副本。批量会话操作和规则排序中任一 ID 越界，整批返回 404。查询其他成员的标签引用、过户后写入原成员的草稿或重新授权邮箱也返回 404。
+
+个人通知渠道可订阅 `security.account`。通过 `GET /api/admin/ai/analysis` 查看自动分析开关、邮箱范围和 `ai.channelName`、`ai.provider`、`ai.hostname`。此处 `accountIds: []` 表示没有指定邮箱，自动分析关闭。只有 null 表示全部邮箱。
+
 ## 成员与身份管理接口
+
+`canPrebind` 表示当前能否由管理员预绑定。仅限已停用的账户或从未登录且没有邮箱的新预配置账户，应急管理员除外。其他成员在个人身份页自行绑定。
 
 以下接口需要管理员网页登录态的 `dm_session` Cookie。仅通过 Bearer API Key、OAuth 访问令牌或 SCIM 令牌访问时，会收到 `401 {"error":"unauthorized"}`。程序化开户请使用 [SCIM](/zh/docs/sso-scim/#scim-curl-示例)。写请求须带 `x-damail: 1`，发送 JSON 时也须带 `Content-Type: application/json`。
 
 通用错误包括 `403 admin_required`（成员会话）、`403 password_change_required`（须先修改临时密码）和 `403 missing x-damail header`（写请求缺少该请求头）。错误体为 `{"error":"..."}`。字段校验失败返回 HTTP 400，内容可能是可读提示。`/api/admin/sso` 路由遇到意外错误时返回 `500 identity_management_failed`。
 
-`Member` 包含 `id`、`username`、`role`、`locale`、`disabled`、`breakGlass`、`createdAt`、`accountCount`。`role` 为 `member` 或 `admin`。创建和重设的本地密码为 8–200 个字符，下次登录后须先修改。`:id` 和 `:identityId` 为正整数。
+`Member` 包含 `id`、`username`、`role`、`locale`、`disabled`、`canPrebind`、`breakGlass`、`createdAt`、`accountCount`。`role` 为 `member` 或 `admin`。创建和重设的本地密码为 8–200 个字符，下次登录后须先修改。`:id` 和 `:identityId` 为正整数。
 
 | 方法 | 路径 | 鉴权 | JSON 请求体 | 成功响应 | 接口错误 |
 |---|---|---|---|---|---|
@@ -97,7 +112,7 @@ description: REST API、收信规则格式和 Webhook
 | POST | `/api/admin/users/:id/reset-password` | 管理员会话 | `{password}` | `200 {ok:true}` | `404 not found`，`409 cannot_modify_self`、`break_glass_protected`、`password_login_disabled` |
 | POST | `/api/admin/users/:id/break-glass` | 管理员会话 | `{enabled, currentPassword}` | `200 Member`，首次启用保护时换发当前会话 Cookie | `403 break_glass_self_required`，`404 user_not_found`，`409 break_glass_password_required`，`400` 密码错误，`429` 限流 |
 | GET | `/api/admin/users/:id/accounts` | 管理员会话 | — | `200 {items:[{id,email}]}` | `404 not found` |
-| POST | `/api/admin/accounts/:id/transfer` | 管理员会话 | `{toUserId}`，接手成员的正整数 ID | `200 {id,email,userId}` | `404 account_not_found`、`target_user_not_found`，`409 source_member_active`、`same_owner`、`target_user_disabled` |
+| POST | `/api/admin/accounts/:id/transfer` | 管理员会话 | `{toUserId}`，接手成员的正整数 ID | `200 {id,email,userId}` | `404 account_not_found`、`target_user_not_found`，`409 account_sending`、`source_member_active`、`same_owner`、`target_user_disabled` |
 | DELETE | `/api/admin/users/:id` | 管理员会话 | 无邮箱时可省略。有邮箱时二选一，`{transferAccountsTo: userId}` 或 `{deleteAccounts:true}` | `200 {ok:true}` | `404 not found`、`target_user_not_found`，`409 member_has_accounts`、`source_member_active`、`same_owner`、`target_user_disabled`、`last_admin`、`cannot_modify_self`、`break_glass_protected` |
 | GET | `/api/admin/sso/providers` | 管理员会话 | — | `200 {items: Provider[]}` | — |
 | GET | `/api/admin/sso/providers/:id` | 管理员会话 | — | `200 Provider` | `404 provider_not_found` |
@@ -109,7 +124,7 @@ description: REST API、收信规则格式和 Webhook
 | PUT | `/api/admin/sso/policy` | 管理员会话 | `{disableMemberPassword?, scimHardDelete?}`，省略的布尔字段默认为 `false` | `200 {disableMemberPassword, scimHardDelete}` | — |
 | GET | `/api/admin/sso/identities` | 管理员会话 | — | `200 {items: Identity[]}`，每项带身份源 `name` 和 `slug` | — |
 | GET | `/api/admin/sso/users/:id/identities` | 管理员会话 | — | `200 {items: Identity[]}` | — |
-| POST | `/api/admin/sso/users/:id/identities` | 管理员会话 | `{providerId, subject, email?}` | `201 Identity` | `404 user_not_found`、`provider_not_found`，`409 identity_already_bound`、`break_glass_protected` |
+| POST | `/api/admin/sso/users/:id/identities` | 管理员会话 | `{providerId, subject, email?}` | `201 Identity` | `404 user_not_found`、`provider_not_found`，`409 identity_bind_requires_unclaimed`、`identity_already_bound`、`break_glass_protected` |
 | DELETE | `/api/admin/sso/users/:id/identities/:identityId` | 管理员会话 | — | `200 {ok:true}` | `404 identity_not_found`、`user_not_found`，`409 last_login_method`、`break_glass_protected` |
 | GET | `/api/admin/sso/tokens` | 管理员会话 | — | `200 {baseUrl, items: ScimToken[]}` | — |
 | POST | `/api/admin/sso/tokens` | 管理员会话 | `{name, providerId}` | `201 ScimToken`，附带仅显示一次的 `token` | `404 provider_not_found` |

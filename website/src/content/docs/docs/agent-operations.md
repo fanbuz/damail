@@ -166,6 +166,8 @@ unset SCIM_TOKEN
 
 Expect `true`. Use the [SSO and SCIM guide](/docs/sso-scim/) for claims and policy settings. Its [curl examples](/docs/sso-scim/#scim-curl-examples) show how to create a test user, filter by username and disable the user. [Member and identity endpoints](/docs/rest-api/#member-and-identity-management) describe the web session API.
 
+Pre-bind only disabled members or new accounts with no sign-ins or mailboxes. On `409 identity_bind_requires_unclaimed`, ask the member to link their identity. Before disabling a provider, unlinking an identity or changing roles, verify that an active administrator can still sign in. Let new members review the AI provider and host and decide whether to enable automatic analysis.
+
 ## Offboard a member
 
 Follow **Disable → Transfer → Delete (optional)**. Disabling ends the member’s sessions and prevents administrators from silently taking over an active mailbox. Handovers between active members are planned through [sharing and delegation (upstream issue #37)](https://github.com/gopkg-dev/damail/issues/37). Administrators cannot perform them on members’ behalf.
@@ -175,6 +177,8 @@ Verify the departing member, business mailbox list and active recipients. Review
 1. **Disable** the departing member in **Settings → Members**. Check that the provisioning source will keep the member disabled. SCIM DELETE disables by default.
 2. **Transfer** each mailbox with **Transfer mailbox**. If you receive `409 source_member_active`, check the member’s status again. Verify `from`, `to` and `email` in each `account.transfer` audit entry. Have the recipient check past mail, labels, drafts, follow-ups, sync and notification channels. Update provider credentials and authorizations as needed.
 3. **Delete (optional)**. The previous owner stays disabled. Confirm the mailbox count is zero before deleting the member or retrying SCIM hard deletion. If you receive `409 member_has_accounts`, transfer the remaining mailboxes first. To transfer all mailboxes to one recipient and remove the member in one transaction, choose **Delete → Transfer to another member** after disabling the owner.
+
+On `409 account_sending`, retry after delivery finishes. Check the administrator audit log and have the recipient review their security history in **Account settings**. Changes recorded during deactivation appear on reactivation. Check personal analysis scopes after transfers or deletions. Removing the last selected mailbox switches off automatic analysis.
 
 ## Recover an administrator
 
@@ -223,6 +227,6 @@ docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U damail -d damail \
 ```
 
 - **Startup:** Search for `[db] 迁移完成` and `[http] DaMail 已启动`. If they are missing, use the first startup error to check the PostgreSQL service, app configuration or migration. `pg_isready` should report `accepting connections`.
-- **Migrations:** Compare the count with the shipped `dist/drizzle/meta/_journal.json` under the app container’s working directory. The journal through `0034_sso_session_max_age` has 35 entries. If the migration table is missing or the count is low, check that the app is using the intended database and read its migration error. Preserve the journal and backups.
+- **Migrations:** Compare the count with the shipped `dist/drizzle/meta/_journal.json` under the app container’s working directory. The journal through `0035_member_security` has 36 entries. If the migration table is missing or the count is low, check that the app is using the intended database and read its migration error. Preserve the journal and backups.
 - **Sync:** Search for `[sync]` and check the status counts. The query returns stored mailbox states and can include disabled users’ mailboxes. Compare with connection errors and the relevant owner’s mailbox settings. The startup worker count only includes enabled mailboxes with enabled owners and does not confirm a successful connection.
 - **Member recovery:** `[db] 成员变更监听中断，正在重连` indicates an interrupted PostgreSQL listener. Check database connectivity. On reconnect, DaMail closes existing streams and rescans eligible mailboxes. `[sync] 救援后恢复同步失败` indicates that the server could not resume synchronization for a recovered member.

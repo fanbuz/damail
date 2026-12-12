@@ -81,13 +81,28 @@ In requests, `accountIds` (MCP `account_ids`) accepts either `[]` or `null` for 
 - `field`: `from` `to` `subject` `body` `any` (`op`: `contains` `not_contains` `equals` `regex`); `category` `priority` `has_attachment` `unread` `needs_reply` `has_code` (`op`: `is` `is_not`)
 - `type`: `notify` (`channelId`) `mark_read` `star` `archive` `move` (`folderId`) `junk` `trash` `ai_reply` (`instruction`)
 
+## Personal security history and mailbox scope
+
+Both endpoints require the member’s browser session. Administrators cannot select another user. Send `x-damail: 1` on writes.
+
+- `GET /api/auth/security-events` returns `{items}` in descending ID order, up to 50 entries. Use `unread=1` for unread entries and `before=<id>` for older entries. Each item contains `id`, `userId`, `createdAt`, `actor`, `event`, `email` and `readAt`. The email is null outside transfers. Unread entries have a null read time.
+- `POST /api/auth/security-events/:id/read` marks one entry as read and returns `{ok:true}`. Missing or inaccessible entries return 404.
+
+Event types are `transfer_out`, `transfer_in`, `password_reset`, `identity_bound`, `identity_unbound`, `disabled` and `enabled`. The actor is the username at the time of the change, or `scim:<id>` or `cli` for automated operations.
+
+`POST /api/v1/messages/:id/reanalyze` updates copies only in mailboxes accessible both at submission and execution. Batch thread actions and rule reordering reject the entire request with 404 for any inaccessible ID. Looking up another member’s label references, writing a draft or reauthorizing a mailbox after losing ownership also returns 404.
+
+Personal channels can subscribe to `security.account`. Use `GET /api/admin/ai/analysis` to inspect the switch, mailbox selection and `ai.channelName`, `ai.provider` and `ai.hostname`. Here `accountIds: []` means no selected mailboxes with automatic analysis off. Only null means all mailboxes.
+
 ## Member and identity management
+
+`canPrebind` indicates whether an administrator can pre-bind an identity. This requires a disabled account or a newly provisioned account without sign-ins or mailboxes. Break-glass accounts are excluded. Other members link their own identities.
 
 These endpoints require an administrator's `dm_session` web cookie. A request authenticated only with a Bearer API key, OAuth access token or SCIM token gets `401 {"error":"unauthorized"}`. Use [SCIM](/docs/sso-scim/#scim-curl-examples) for programmatic provisioning. Send `x-damail: 1` on all writes and `Content-Type: application/json` when sending JSON.
 
 Common errors are `403 admin_required` for member sessions, `403 password_change_required` when the session must change its temporary password, and `403 missing x-damail header` for writes without the required header. Errors use `{"error":"..."}`. Field validation errors use HTTP 400 and may contain a human-readable message. The `/api/admin/sso` routes use `500 identity_management_failed` for unexpected failures.
 
-`Member` contains `id`, `username`, `role`, `locale`, `disabled`, `breakGlass`, `createdAt` and `accountCount`. `role` is `member` or `admin`. Local passwords for creation and reset are 8–200 characters and require a change on the next sign-in. `:id` and `:identityId` are positive integers.
+`Member` contains `id`, `username`, `role`, `locale`, `disabled`, `canPrebind`, `breakGlass`, `createdAt` and `accountCount`. `role` is `member` or `admin`. Local passwords for creation and reset are 8–200 characters and require a change on the next sign-in. `:id` and `:identityId` are positive integers.
 
 | Method | Path | Auth | JSON body | Success | Endpoint errors |
 |---|---|---|---|---|---|
@@ -97,7 +112,7 @@ Common errors are `403 admin_required` for member sessions, `403 password_change
 | POST | `/api/admin/users/:id/reset-password` | Admin session | `{password}` | `200 {ok:true}` | `404 not found`, `409 cannot_modify_self`, `break_glass_protected`, `password_login_disabled` |
 | POST | `/api/admin/users/:id/break-glass` | Admin session | `{enabled, currentPassword}` | `200 Member`. Enabling protection on an unprotected account replaces the caller's session cookie. | `403 break_glass_self_required`, `404 user_not_found`, `409 break_glass_password_required`, `400` incorrect password, `429` rate limit |
 | GET | `/api/admin/users/:id/accounts` | Admin session | — | `200 {items:[{id,email}]}` | `404 not found` |
-| POST | `/api/admin/accounts/:id/transfer` | Admin session | `{toUserId}`, the recipient’s positive integer ID | `200 {id,email,userId}` | `404 account_not_found`, `target_user_not_found`, `409 source_member_active`, `same_owner`, `target_user_disabled` |
+| POST | `/api/admin/accounts/:id/transfer` | Admin session | `{toUserId}`, the recipient’s positive integer ID | `200 {id,email,userId}` | `404 account_not_found`, `target_user_not_found`, `409 account_sending`, `source_member_active`, `same_owner`, `target_user_disabled` |
 | DELETE | `/api/admin/users/:id` | Admin session | Optional without mailboxes. Otherwise send exactly one of `{transferAccountsTo: userId}` or `{deleteAccounts:true}`. | `200 {ok:true}` | `404 not found`, `target_user_not_found`, `409 member_has_accounts`, `source_member_active`, `same_owner`, `target_user_disabled`, `last_admin`, `cannot_modify_self`, `break_glass_protected` |
 | GET | `/api/admin/sso/providers` | Admin session | — | `200 {items: Provider[]}` | — |
 | GET | `/api/admin/sso/providers/:id` | Admin session | — | `200 Provider` | `404 provider_not_found` |
@@ -109,7 +124,7 @@ Common errors are `403 admin_required` for member sessions, `403 password_change
 | PUT | `/api/admin/sso/policy` | Admin session | `{disableMemberPassword?, scimHardDelete?}`. Omitted booleans default to `false`. | `200 {disableMemberPassword, scimHardDelete}` | — |
 | GET | `/api/admin/sso/identities` | Admin session | — | `200 {items: Identity[]}` with provider `name` and `slug` | — |
 | GET | `/api/admin/sso/users/:id/identities` | Admin session | — | `200 {items: Identity[]}` | — |
-| POST | `/api/admin/sso/users/:id/identities` | Admin session | `{providerId, subject, email?}` | `201 Identity` | `404 user_not_found`, `provider_not_found`, `409 identity_already_bound`, `break_glass_protected` |
+| POST | `/api/admin/sso/users/:id/identities` | Admin session | `{providerId, subject, email?}` | `201 Identity` | `404 user_not_found`, `provider_not_found`, `409 identity_bind_requires_unclaimed`, `identity_already_bound`, `break_glass_protected` |
 | DELETE | `/api/admin/sso/users/:id/identities/:identityId` | Admin session | — | `200 {ok:true}` | `404 identity_not_found`, `user_not_found`, `409 last_login_method`, `break_glass_protected` |
 | GET | `/api/admin/sso/tokens` | Admin session | — | `200 {baseUrl, items: ScimToken[]}` | — |
 | POST | `/api/admin/sso/tokens` | Admin session | `{name, providerId}` | `201 ScimToken` with one-time `token` | `404 provider_not_found` |
