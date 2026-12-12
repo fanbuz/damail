@@ -1,9 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import OpenAI from 'openai';
 import { z } from 'zod';
-import { channelModels, DEFAULT_MODEL, reconcileModels } from '../../../shared/aiModels.mjs';
 import { db } from '../db/index.js';
 import { accounts, settings, type Extracted, type Message } from '../db/schema.js';
 import type { AiPhishing } from '../lib/phishing.js';
@@ -92,7 +91,7 @@ const DEFAULT_SETTINGS: AiSettings = {
   enabled: false,
   channels: [],
   channelId: '',
-  model: DEFAULT_MODEL,
+  model: 'claude-opus-5-5',
   effort: 'low',
   assistantChannelId: null,
   assistantModel: null,
@@ -205,16 +204,26 @@ export async function saveAiSettings(
     channels: Array<Omit<AiChannel, 'apiKey' | 'headers' | 'concurrency'> & { apiKey?: string; headers?: Record<string, string>; concurrency?: number | null }>;
   },
 ) {
-  const current = await getAiSettings();
-  const selection = reconcileModels(current, next);
-  if (next.channels.length && !selection.channelId) throw new ActionError(L('请选择默认渠道', 'Choose a default channel'));
-  if (next.channels.length && (!next.model.trim() || !selection.model)) throw new ActionError(L('请选择默认模型', 'Choose a default model'));
-  if (
-    (selection.assistantChannelId && selection.assistantChannelId !== selection.channelId && !selection.assistantModel) ||
-    (selection.translateChannelId && selection.translateChannelId !== selection.channelId && !selection.translateModel)
-  ) {
-    throw new ActionError(L('请为单独指定的渠道选择模型', 'Choose a model for each separate channel'));
+  // 模型列表只提供候选，不能根据旧配置推断最终提交的名称是否为手填。
+  const ids = new Set(next.channels.map((ch) => ch.id));
+  const channelId = ids.size ? next.channelId : '';
+  const model = ids.size ? next.model.trim() : '';
+  if (ids.size && !ids.has(channelId)) throw new ActionError(L('请选择默认渠道', 'Choose a default channel'));
+  if (ids.size && !model) throw new ActionError(L('请选择默认模型', 'Choose a default model'));
+
+  function secondary(id: string | null, name: string | null) {
+    // 失效引用的模型不能直接交给默认渠道调用。
+    if (!ids.size || (id && !ids.has(id))) return { id: null, model: null };
+    const selected = name?.trim() || null;
+    if (id && id !== channelId && !selected) {
+      throw new ActionError(L('请为单独指定的渠道选择模型', 'Choose a model for each separate channel'));
+    }
+    return { id: id || null, model: selected };
   }
+
+  const assistant = secondary(next.assistantChannelId, next.assistantModel);
+  const translate = secondary(next.translateChannelId, next.translateModel);
+  const current = await getAiSettings();
   const channels: StoredChannel[] = next.channels.map(({ apiKey, headers, ...ch }) => {
     const existing = current.channels.find((c) => c.id === ch.id);
     const key = apiKey === undefined ? (existing?.apiKey ?? null) : apiKey || null;
@@ -228,12 +237,12 @@ export async function saveAiSettings(
   const value = {
     ...next,
     channels,
-    channelId: selection.channelId,
-    model: selection.model,
-    assistantChannelId: selection.assistantChannelId || null,
-    assistantModel: selection.assistantModel || null,
-    translateChannelId: selection.translateChannelId || null,
-    translateModel: selection.translateModel || null,
+    channelId,
+    model,
+    assistantChannelId: assistant.id,
+    assistantModel: assistant.model,
+    translateChannelId: translate.id,
+    translateModel: translate.model,
   };
   await db
     .insert(settings)
@@ -245,8 +254,16 @@ export async function saveAiSettings(
 
 /** 只改自动分析的开关和范围，渠道、模型和 Key 保持不变 */
 export async function saveAnalysisSettings(next: Pick<AiSettings, 'analysisEnabled' | 'accountIds'>) {
-  const cur = await getAiSettings();
-  return saveAiSettings({ ...cur, ...next, channels: cur.channels.map(({ apiKey: _k, headers: _h, ...ch }) => ch) });
+  const patch = { analysisEnabled: next.analysisEnabled, accountIds: next.accountIds };
+  await db
+    .insert(settings)
+    .values({ key: 'ai', value: { channels: [], ...patch } })
+    .onConflictDoUpdate({
+      target: settings.key,
+      set: { value: sql`${settings.value} || ${JSON.stringify(patch)}::jsonb`, updatedAt: new Date() },
+    });
+  cached = null;
+  return getAiSettings();
 }
 
 function resolve(s: AiSettings, channelId: string | null, model: string, effort: Effort): AiConfig {
@@ -287,7 +304,7 @@ export async function getAiConfig(): Promise<AiConfig> {
 function resolveSecondary(s: AiSettings, id: string | null, model: string | null) {
   if (!id || id === s.channelId) return resolve(s, s.channelId, model || s.model, s.effort);
   const channel = s.channels.find((ch) => ch.id === id);
-  const selected = model || channelModels(channel)[0];
+  const selected = model || channel?.models[0];
   return channel && selected ? resolve(s, id, selected, s.effort) : resolve(s, s.channelId, s.model, s.effort);
 }
 

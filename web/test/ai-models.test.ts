@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { channelModels, reconcileModels } from '../../shared/aiModels.mts';
-import { updatePickedModels } from '../src/lib/aiModels.ts';
+import { channelModels, reconcileModels, updatePickedModels } from '../src/lib/aiModels.ts';
 
 test('搜索后勾选、取消和批量操作都保留隐藏的选择和原有顺序', () => {
   const picked = ['b', 'a'];
@@ -104,4 +103,47 @@ test('删除默认渠道时清空分析及跟随引用，保留独立渠道，�
   const next = reconcileModels(prev, { ...prev, channels });
   assert.deepEqual(next, { ...fields, channelId: '', model: '', assistantModel: '', translateChannelId: 'other', translateModel: 'C' });
   assert.equal(reconcileModels({ ...next, channels }, { ...next, channels, channelId: 'other' }).model, 'C');
+});
+
+test('清空 Anthropic 列表会清除代理模型和同名预设，之后编辑其他字段不会自动回填', () => {
+  for (const model of ['glm-4.6', 'claude-sonnet-5-5']) {
+    const proxy = { ...main, provider: 'anthropic', models: [model] };
+    const prev = { ...initial, channels: [proxy, other], model, assistantModel: model, translateModel: model };
+    const channels = [{ ...proxy, models: [] }, other];
+    const cleared = reconcileModels(prev, { ...prev, channels });
+    assert.deepEqual(cleared, { ...fields, model: '', assistantModel: '', translateModel: '' });
+    const current = { ...cleared, channels };
+    assert.deepEqual(reconcileModels(current, { ...current, channels: [channels[0], { ...other, models: ['D'] }] }), cleared);
+  }
+});
+
+test('独立渠道清空后不补选预设，重新切到该渠道时才补选', () => {
+  const proxy = { ...other, provider: 'anthropic', models: ['glm-4.6'] };
+  const prev = {
+    ...initial,
+    channels: [main, proxy],
+    assistantChannelId: other.id,
+    assistantModel: 'glm-4.6',
+    translateChannelId: other.id,
+    translateModel: 'glm-4.6',
+  };
+  const channels = [main, { ...proxy, models: [] }];
+  const cleared = reconcileModels(prev, { ...prev, channels });
+  assert.deepEqual(cleared, { ...fields, assistantChannelId: 'other', assistantModel: '', translateChannelId: 'other', translateModel: '' });
+  const current = { ...cleared, channels };
+  assert.deepEqual(reconcileModels(current, current), cleared);
+  const follow = { ...current, assistantChannelId: '', translateChannelId: '' };
+  const switched = reconcileModels(follow, current);
+  assert.equal(switched.assistantModel, 'claude-opus-5-5');
+  assert.equal(switched.translateModel, 'claude-opus-5-5');
+});
+
+test('首次添加或切到未同步的 Anthropic 渠道时提供预设，编辑渠道时保留已选预设', () => {
+  const proxy = { ...other, provider: 'anthropic', models: [] };
+  const first = { ...initial, channels: [], channelId: '', model: '' };
+  const next = { ...initial, channels: [main, proxy], channelId: proxy.id };
+  assert.equal(reconcileModels(first, { ...first, channels: [proxy], channelId: proxy.id }).model, 'claude-opus-5-5');
+  assert.equal(reconcileModels({ ...initial, channels: next.channels }, next).model, 'claude-opus-5-5');
+  const selected = { ...next, model: 'claude-sonnet-5-5' };
+  assert.equal(reconcileModels(selected, { ...selected, channels: [main, { ...proxy }] }).model, selected.model);
 });

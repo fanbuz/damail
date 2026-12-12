@@ -40,8 +40,7 @@ import { useEffect, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
 import { api, type AiChannel, type AiChannelStatus, type AiEffort, type AiProvider, type AiSettings, type Insight, type ModelPrice } from '../../api';
 import { InsightCard } from '../../components/Insight';
-import { channelModels, reconcileModels } from '../../../../shared/aiModels.mjs';
-import { updatePickedModels, type ModelFields } from '../../lib/aiModels';
+import { channelModels, reconcileModels, updatePickedModels, type ModelFields } from '../../lib/aiModels';
 import { fromNow } from '../../lib/format';
 import { horizontalForm, tip } from '../../lib/form';
 import { t } from '../../i18n';
@@ -146,8 +145,18 @@ function ModelInput(props: AutoCompleteProps<string, { value: string; label: str
         onSearch: () => setSearching(true),
         filterOption: (input, option) => !searching || !!option?.value.toLowerCase().includes(input.trim().toLowerCase()),
       }}
-      onSelect={() => setSearching(false)}
-      onBlur={() => setSearching(false)}
+      onSelect={(value, option) => {
+        setSearching(false);
+        props.onSelect?.(value, option);
+      }}
+      onBlur={(event) => {
+        setSearching(false);
+        props.onBlur?.(event);
+      }}
+      onOpenChange={(open) => {
+        if (!open) setSearching(false);
+        props.onOpenChange?.(open);
+      }}
     />
   );
 }
@@ -176,7 +185,8 @@ function SyncModelsModal({
     return kept.length ? kept : upstream;
   });
   const [keyword, setKeyword] = useState('');
-  const shown = upstream.filter((m) => m.toLowerCase().includes(keyword.trim().toLowerCase()));
+  const query = keyword.trim().toLowerCase();
+  const shown = upstream.filter((m) => m.toLowerCase().includes(query));
   const selected = new Set(picked);
   const select = (targets: string[], checked: boolean) => setPicked((prev) => updatePickedModels(prev, targets, checked));
 
@@ -193,8 +203,8 @@ function SyncModelsModal({
       <Typography.Paragraph type="secondary">{t.aiSettings.pickModels}</Typography.Paragraph>
       <Flex gap={8} style={{ marginBottom: 12 }}>
         <Input.Search allowClear placeholder={t.aiSettings.searchModels} value={keyword} onChange={(e) => setKeyword(e.target.value)} />
-        <Button onClick={() => select(shown, true)}>{t.aiSettings.selectAll(!!keyword)}</Button>
-        <Button onClick={() => select(shown, false)}>{t.aiSettings.clearAll(!!keyword)}</Button>
+        <Button onClick={() => select(shown, true)}>{t.aiSettings.selectAll(!!query)}</Button>
+        <Button onClick={() => select(shown, false)}>{t.aiSettings.clearAll(!!query)}</Button>
       </Flex>
       <div style={{ maxHeight: 360, overflow: 'auto' }}>
         {shown.length ? (
