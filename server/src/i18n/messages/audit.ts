@@ -73,6 +73,7 @@ const zhActions: Record<string, string> = {
   // ---- 网页后台：通用请求 ----
   'POST /api/admin/accounts/test': '测试邮箱连接',
   'POST /api/admin/accounts': '添加邮箱',
+  'PUT /api/admin/accounts/order': '调整邮箱顺序',
   'PATCH /api/admin/accounts/:id': '修改邮箱',
   'DELETE /api/admin/accounts/:id': '删除邮箱',
   'POST /api/admin/accounts/sync': '立即同步全部邮箱',
@@ -219,6 +220,7 @@ const enActions: Record<string, string> = {
   'audit.settings': 'Change audit log settings',
   'POST /api/admin/accounts/test': 'Test mail connection',
   'POST /api/admin/accounts': 'Add mail account',
+  'PUT /api/admin/accounts/order': 'Reorder mail accounts',
   'PATCH /api/admin/accounts/:id': 'Edit mail account',
   'DELETE /api/admin/accounts/:id': 'Remove mail account',
   'POST /api/admin/accounts/sync': 'Sync all accounts now',

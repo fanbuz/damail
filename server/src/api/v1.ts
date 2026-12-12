@@ -137,7 +137,10 @@ const INLINE_SAFE = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/pl
 export const v1Routes = new Hono<AppEnv>()
   .use(requireAuth('read'))
   .route('/ignored-senders', ignoreListRoutes)
-  .get('/accounts', async (c) => c.json(await listAccountsWithStats(c.var.auth.scope)))
+  .get('/accounts', async (c) => {
+    const { scope, kind, userId } = c.var.auth;
+    return c.json(await listAccountsWithStats(scope, kind === 'session' ? userId : undefined));
+  })
   .get('/folders', async (c) => c.json(await listFolders(c.var.auth.scope, num(c.req.query('account')))))
   .get('/stats', async (c) => c.json(await getStats(c.var.auth.scope)))
   .get('/threads', async (c) => {

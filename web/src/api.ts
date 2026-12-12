@@ -17,6 +17,7 @@ export type UpdateStatus = { enabled: boolean; repo: string; latest: LatestRelea
 export type SendAlias = { email: string; name?: string };
 
 export type AccountSummary = {
+  defaultSender?: boolean;
   id: number;
   name: string;
   email: string;

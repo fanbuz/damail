@@ -65,6 +65,7 @@ Only choose **Permanently delete all mail** if the mail is no longer needed. Thi
 - **Mailbox data** includes connection settings, sending aliases, signatures, past mail, originals, attachments, AI analysis, drafts (including those awaiting approval), scheduled mail, follow-ups and unsubscribe records. Review scheduled mail before handover because it remains scheduled.
 - **Labels** match by name in any language, ignoring case. Existing recipient labels take precedence. Otherwise DaMail copies the names, color and descriptions. The previous owner's labels remain available for other mailboxes. Suggestions involving transferred mail are discarded in full.
 - **Personal data** stays with its owner, including contact notes, ignored senders, rules, notification channels, API keys and MCP OAuth grants. DaMail removes the mailbox from explicit scopes and disables rules or revokes credentials that lose their last mailbox. All-mailbox scopes follow ownership. The recipient’s existing rules, subscriptions and all-mailbox grants apply to incoming mailboxes.
+- **Mailbox order** is personal. Transferred mailboxes leave the previous owner’s list and appear at the end of the recipient’s list in their original relative order. The recipient keeps their existing default sender.
 - **Audit records** use `account.transfer`. Recipients can subscribe to **Mailbox transfer** notifications. Disabled members receive no channel notifications. Re-enabling the previous owner does not restore access to transferred mailboxes.
 
 ## Reset a member’s password

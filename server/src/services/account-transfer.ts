@@ -9,6 +9,7 @@ import { ActionError } from './actions.js';
 import { labelNames } from './labels.js';
 import { publishTransfer } from './member-events.js';
 import type { Tx } from './member-lock.js';
+import { transferAccountOrder } from './account-order.js';
 import { pruneAnalysisScope } from './analysis-scope.js';
 import { recordSecurityEvent } from './security-events.js';
 import { emitAccountTransfer } from './notify.js';
@@ -70,6 +71,7 @@ export async function transferAccounts(tx: Tx, owned: Mailbox[], from: number, t
   if ((await tx.execute(sql`SELECT 1 FROM drafts WHERE account_id = ANY(${mailboxIds}) AND status = 'sending' LIMIT 1`)).rowCount) {
     throw new ActionError('account_sending', 409);
   }
+  await transferAccountOrder(tx, from, to, ids);
   await tx.update(accounts).set({ userId: to }).where(and(eq(accounts.userId, from), inArray(accounts.id, ids)));
   await pruneAnalysisScope(tx, from);
   await transferLabels(tx, ids, from, to);

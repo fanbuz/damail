@@ -12,6 +12,7 @@ import { labelsForMessages, labelsForThreads } from './labels.js';
 import { guardInsight, riskCondSql, risksFor, securityFor, securityMode, type RiskFilter } from './security.js';
 import { L } from '../i18n/index.js';
 import { completeMessage } from './message-source.js';
+import { accountOrder } from './account-order.js';
 import { accountScopeSql, maybeUserId } from './tenancy.js';
 
 /** 外部凭证始终解析为具体邮箱列表；系统任务必须显式声明。 */
@@ -603,7 +604,7 @@ export async function getRaw(scope: Scope, messageId: number) {
   return readRaw(msg.rawPath);
 }
 
-export async function listAccountsWithStats(scope: Scope) {
+export async function listAccountsWithStats(scope: Scope, userId?: number) {
   const rows = await db
     .select({
       id: accounts.id,
@@ -624,9 +625,12 @@ export async function listAccountsWithStats(scope: Scope) {
       messageCount: sql<number>`(SELECT count(*) FROM messages mm WHERE mm.account_id = "accounts"."id")::int`,
     })
     .from(accounts)
-    .where(accountScopeSql(sql`${accounts.id}`, scope))
-    .orderBy(asc(accounts.id));
-  return rows.filter((r) => inScope(scope, r.id));
+    .where(and(accountScopeSql(sql`${accounts.id}`, scope), userId === undefined ? undefined : eq(accounts.userId, userId)))
+    .orderBy(accounts.id);
+  const visible = rows.filter((r) => inScope(scope, r.id));
+  if (userId === undefined) return visible;
+  const { ordered, defaultSenderId } = await accountOrder(db, userId, visible);
+  return ordered.map(row => row.id === defaultSenderId ? { ...row, defaultSender: true } : row);
 }
 
 export async function listFolders(scope: Scope, accountId?: number) {

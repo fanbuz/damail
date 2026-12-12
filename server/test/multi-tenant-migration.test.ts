@@ -258,3 +258,27 @@ test('零用户旧库可直接通过 CLI 救援初始化管理员并认领数据
   assert.ok(await crypto.verifyPassword(output[1]!, row.password_hash));
   assert.equal((await database.pool.query("SELECT actor FROM audit_logs WHERE action='admin.cli_recover'")).rows[0].actor, 'cli');
 });
+
+test('0029 全局邮箱顺序升级后保持不变，下次保存写入个人设置', async () => {
+  const { token } = await legacy(true);
+  await database.pool.query(`INSERT INTO settings(key,value) VALUES ('account-order:1','{"ids":[2,1]}')`);
+  await database.runMigrations();
+  const headers = { cookie: `dm_session=${token}`, 'x-damail': '1', 'content-type': 'application/json' };
+  const personal = async () => (await database.pool.query(
+    "SELECT value FROM user_settings WHERE user_id = 1 AND key = 'account-order'",
+  )).rows[0]?.value;
+  const order = async () => {
+    const res = await app.request('/api/v1/accounts', { headers });
+    assert.equal(res.status, 200);
+    return (await res.json() as { id: number }[]).map(row => row.id);
+  };
+  assert.deepEqual(await order(), [2, 1]);
+  assert.equal(await personal(), undefined);
+  const res = await app.request('/api/admin/accounts/order', {
+    method: 'PUT', headers, body: JSON.stringify({ ids: [1, 2] }),
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await personal()).ids, [1, 2]);
+  assert.deepEqual(await order(), [1, 2]);
+  assert.deepEqual((await database.pool.query("SELECT value FROM settings WHERE key = 'account-order:1'")).rows[0].value.ids, [2, 1]);
+});

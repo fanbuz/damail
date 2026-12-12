@@ -19,6 +19,7 @@ import { iconDomain, senderIcon } from '../services/sender-icons.js';
 import { L } from '../i18n/index.js';
 import { pruneAnalysisScope } from '../services/analysis-scope.js';
 import { removeAccountRaw } from '../services/raw-gc.js';
+import { accountOrder, saveAccountOrder } from '../services/account-order.js';
 import { invalidateAccounts, accountScopeSql } from '../services/tenancy.js';
 
 const sendAliasInput = z.object({
@@ -127,7 +128,20 @@ export const adminRoutes = new Hono<AppEnv>()
 
   .get('/accounts', async (c) => {
     const rows = await db.select().from(accounts).where(eq(accounts.userId, c.var.auth.userId)).orderBy(accounts.id);
-    return c.json(rows.map(publicAccount));
+    const { ordered } = await accountOrder(db, c.var.auth.userId, rows);
+    return c.json(ordered.map(publicAccount));
+  })
+  .put('/accounts/order', async (c) => {
+    const parsed = z.object({ ids: z.array(z.number().int().positive()) }).safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json(badRequest(parsed.error), 400);
+    const { ids } = parsed.data;
+    if (new Set(ids).size !== ids.length) return c.json({ error: L('邮箱不能重复', 'Duplicate mail accounts') }, 400);
+    const allowed = new Set(c.var.auth.scope.accountIds);
+    if (ids.some((id) => !allowed.has(id))) return c.json({ error: L('邮箱不存在，请重新排序', 'Account not found. Please reorder the list again.') }, 404);
+    if (!(await saveAccountOrder(ids))) {
+      return c.json({ error: L('邮箱列表已变更，请重新排序', 'The account list has changed. Please reorder it again.') }, 409);
+    }
+    return c.json({ ok: true });
   })
   .post('/accounts/test', async (c) => {
     const body = await c.req.json().catch(() => ({}));

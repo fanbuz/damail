@@ -15,6 +15,7 @@ import { db } from '../db/index.js';
 import { accounts, mcpAuthorizations, users } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
 import { verifyPassword } from '../lib/crypto.js';
+import { accountOrder } from '../services/account-order.js';
 import { delegateToProvider, getOAuthProvider, isConfiguredResource, OAUTH_ROUTES } from './provider.js';
 import { consentPage, errorPage, loginPage, PAGE_CSP, type ClientInfo } from './pages.js';
 import { protectedResourceMetadata, resourceMetadataUrl } from './resource.js';
@@ -129,7 +130,8 @@ async function renderInteraction(p: Provider, c: C, details: Details, error?: st
   const user = uid ? await db.query.users.findFirst({ where: eq(users.id, uid), columns: { id: true, username: true } }) : undefined;
   if (!user) return html(c, loginPage({ uid: details.uid, csrf, client, error, username }));
   const { scopes } = requestedScopes(details);
-  const mailboxes = await db.select({ id: accounts.id, name: accounts.name, email: accounts.email }).from(accounts).where(eq(accounts.userId, uid ?? -1)).orderBy(accounts.id);
+  const rows = await db.select({ id: accounts.id, name: accounts.name, email: accounts.email }).from(accounts).where(eq(accounts.userId, uid ?? -1)).orderBy(accounts.id);
+  const { ordered: mailboxes } = await accountOrder(db, user.id, rows);
   return html(c, consentPage({ uid: details.uid, csrf, client, username: user.username, scopes, mailboxes, error, keep }));
 }
 

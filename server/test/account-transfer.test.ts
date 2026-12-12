@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { Browser, callTool, obtainTokens, PASSWORD, setup, type Env } from './helpers.js';
 
 let env: Env;
@@ -161,7 +161,7 @@ test('过户重映射标签、保留草稿和跟进，收窄规则和凭证，�
   const analysis = await ok(await admin.request('/api/admin/ai/analysis'));
   assert.equal(analysis.enabled, false);
   assert.deepEqual(analysis.accountIds, []);
-  const stored = await db.query.userSettings.findFirst({ where: eq(s.userSettings.userId, alice.id) });
+  const stored = await db.query.userSettings.findFirst({ where: and(eq(s.userSettings.userId, alice.id), eq(s.userSettings.key, 'ai')) });
   assert.deepEqual(stored?.value.accountIds, []);
   for (const url of [path, draft, path + '/raw']) assert.equal((await admin.request(url)).status, 404);
   const detail = await ok(await member.request(path));
